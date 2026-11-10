@@ -2725,6 +2725,7 @@ describe("direct OIDC login", () => {
     claims?: Record<string, unknown>;
     tokenBody?: Record<string, unknown>;
     token?: () => Response;
+    device?: () => Response;
     callbackQuery?: (state: string) => string;
     answer?: (prompt: Parameters<AuthInteraction["prompt"]>[0]) => string | undefined;
     storedCredential?: Record<string, unknown>;
@@ -2774,6 +2775,7 @@ describe("direct OIDC login", () => {
             ...options.discovery,
           })
         );
+      if (url === `${issuer}/device` && options.device) return options.device();
       if (url === tokenEndpoint) {
         if (options.token) return options.token();
         const token = idToken({
@@ -2797,6 +2799,7 @@ describe("direct OIDC login", () => {
       throw new Error(`unexpected URL: ${url}`);
     });
     const prompts: string[] = [];
+    const deviceCodes: unknown[] = [];
     const login = pi.providers[0]!.auth.oauth!.login(
       interaction(
         async (prompt) => {
@@ -2804,6 +2807,7 @@ describe("direct OIDC login", () => {
           return options.answer?.(prompt) ?? ("placeholder" in prompt && prompt.placeholder ? proxyUrl : "");
         },
         (event) => {
+          if (event.type === "device_code") deviceCodes.push(event);
           if (event.type !== "auth_url") return;
           authorizationUrl = new URL(event.url);
           const state = authorizationUrl.searchParams.get("state")!;
@@ -2817,7 +2821,7 @@ describe("direct OIDC login", () => {
       (credential) => ({ credential, error: undefined }),
       (error: Error) => ({ credential: undefined, error }),
     );
-    return { ...outcome, pi, requests, issued, authorizationUrl, callbackResponse, prompts };
+    return { ...outcome, pi, requests, issued, authorizationUrl, callbackResponse, prompts, deviceCodes };
   }
 
   async function listenOnFreePort(): Promise<Server> {
@@ -2892,6 +2896,138 @@ describe("direct OIDC login", () => {
     });
     await expect(pi.providers[0]!.auth.oauth!.toAuth(credential!)).resolves.toMatchObject({ apiKey: issued[0] });
   }, 15_000);
+
+  describe("device code (oidc.deviceCode)", () => {
+    const deviceEndpoint = `${issuer}/device`;
+    const device = () =>
+      jsonResponse(200, {
+        device_code: "device-code",
+        user_code: "WDJB-MJHT",
+        verification_uri: `${issuer}/activate`,
+        verification_uri_complete: `${issuer}/activate?user_code=WDJB-MJHT`,
+        expires_in: 600,
+        interval: 1,
+      });
+    const base = {
+      oidc: { issuer, clientId, deviceCode: true },
+      discovery: { device_authorization_endpoint: deviceEndpoint },
+    };
+
+    it("polls the token endpoint until the user approves the code", async () => {
+      let polls = 0;
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const pending = () => jsonResponse(400, { error: "authorization_pending" });
+      const approved = () =>
+        jsonResponse(200, {
+          id_token: idToken({ iss: issuer, aud: clientId, sub: "user-123", exp }),
+          refresh_token: "refresh-new",
+        });
+      const { credential, error, requests, authorizationUrl, deviceCodes } = await runOidcLogin({
+        ...base,
+        device,
+        token: () => (++polls === 1 ? pending() : approved()),
+      });
+
+      expect(error).toBeUndefined();
+      // No loopback listener and no authorization URL: only the code and the bare verification URI are shown.
+      expect(authorizationUrl).toBeUndefined();
+      expect(deviceCodes).toEqual([
+        { type: "device_code", userCode: "WDJB-MJHT", verificationUri: `${issuer}/activate`, expiresInSeconds: 600 },
+      ]);
+      expect(requests.map(({ url, method, redirect }) => ({ url, method, redirect }))).toEqual([
+        { url: discoveryUrl, method: "GET", redirect: "manual" },
+        { url: deviceEndpoint, method: "POST", redirect: "manual" },
+        { url: tokenEndpoint, method: "POST", redirect: "manual" },
+        { url: tokenEndpoint, method: "POST", redirect: "manual" },
+      ]);
+      for (const { headers } of requests) expect(headers.get("x-gateway-secret")).toBeNull();
+      const start = Object.fromEntries(new URLSearchParams(requests[1]!.body));
+      expect(start).toEqual({
+        client_id: clientId,
+        scope: "openid",
+        code_challenge: expect.stringMatching(/^[\w-]{43}$/),
+        code_challenge_method: "S256",
+      });
+      const poll = Object.fromEntries(new URLSearchParams(requests[3]!.body));
+      expect(poll).toEqual({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: "device-code",
+        client_id: clientId,
+        code_verifier: expect.stringMatching(/^[\w-]{43}$/),
+      });
+      expect(createHash("sha256").update(poll.code_verifier!).digest("base64url")).toBe(start.code_challenge);
+      expect(credential).toMatchObject({
+        flow: "oidc_pkce",
+        refresh: "refresh-new",
+        expires: exp * 1000,
+        baseUrl: proxyUrl,
+        issuer,
+        clientId,
+        tokenEndpoint,
+        subject: "user-123",
+      });
+    }, 15_000);
+
+    it.each<[string, OidcLoginOptions, string]>([
+      [
+        "a denied code",
+        { ...base, device, token: () => jsonResponse(400, { error: "access_denied" }) },
+        "OIDC token exchange rejected (access_denied)",
+      ],
+      [
+        "an id_token for another client",
+        { ...base, device, claims: { aud: "other-client" } },
+        "OIDC id_token has invalid aud",
+      ],
+      [
+        "an identity provider without a device endpoint",
+        { ...base, discovery: {} },
+        "OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in",
+      ],
+      [
+        "a non-https device endpoint",
+        { ...base, discovery: { device_authorization_endpoint: "http://idp.example.com/device" } },
+        "OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in",
+      ],
+      [
+        "a non-https verification URI",
+        {
+          ...base,
+          device: () =>
+            jsonResponse(200, {
+              device_code: "device-code",
+              user_code: "WDJB-MJHT",
+              verification_uri: "http://idp.example.com/activate",
+              expires_in: 600,
+            }),
+        },
+        "OIDC device authorization returned an invalid response",
+      ],
+      [
+        "a rejected device authorization",
+        { ...base, device: () => jsonResponse(400, { error: "unauthorized_client" }) },
+        "OIDC device authorization rejected (unauthorized_client)",
+      ],
+      [
+        "a non-boolean setting",
+        { oidc: { issuer, clientId, deviceCode: "yes" } },
+        "Invalid LiteLLM oidc.deviceCode setting: expected true or false",
+      ],
+    ])("rejects %s", async (_name, options, message) => {
+      const { credential, error } = await runOidcLogin(options);
+
+      expect(credential).toBeUndefined();
+      expect(error?.message).toBe(message);
+    });
+
+    it("stays off unless the setting asks for it", async () => {
+      const { error, requests, deviceCodes } = await runOidcLogin({ discovery: base.discovery, device });
+
+      expect(error).toBeUndefined();
+      expect(deviceCodes).toEqual([]);
+      expect(requests.map(({ url }) => url)).toEqual([discoveryUrl, tokenEndpoint]);
+    });
+  });
 
   it("keeps provider headers off IdP requests", async () => {
     const { error, requests } = await runOidcLogin({

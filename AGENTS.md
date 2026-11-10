@@ -126,6 +126,9 @@
   `LITELLM_HEADERS` or provider headers to the IdP, uses `redirect: "manual"` with any 3xx a failure, and reports only
   an OAuth error code matching `^[a-z_]{1,64}$` or an HTTP status. Its refresh branch must stay ahead of the `!command`
   fallthrough so an IdP refresh token is never executed. The proxy, not Pi, verifies the id_token signature.
+- `oidc.deviceCode: true` swaps the loopback redirect for the RFC 8628 device grant (same `oidc_pkce` credential and
+  refresh). It stays settings-only and off by default because a device code can be phished: never offer it at the
+  login prompt, never fall back to it, and never show `verification_uri_complete`.
 - Google ADC is resolved in process through `src/gcloud-token.ts`; there is no helper subprocess and no `src/gcloud-token-cli.ts`. Only `authorized_user` credentials are supported, and service accounts warn and fail closed.
 - `apiKey.check` performs no network call, so it reports credential shape, not mintability. Its source label must mirror the precedence in `resolveCredentials`, so ADC is named whenever a complete ADC file exists; if the refresh token no longer mints, `resolve` falls back and reports the credential it actually used.
 

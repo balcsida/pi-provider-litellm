@@ -1195,6 +1195,7 @@ type oidcOptions struct {
 	claims        map[string]any
 	tokenBody     map[string]any
 	token         http.HandlerFunc
+	device        http.HandlerFunc // the device authorization endpoint, advertised when set
 	callbackQuery func(state string) string
 	// unconfigured leaves out the oidc setting, so the IdP is entered at login or offered from the stored login.
 	unconfigured bool
@@ -1258,20 +1259,30 @@ func runOidcLogin(t *testing.T, options oidcOptions) oidcRun {
 			options.discoveryFunc(w, r)
 			return
 		}
-		writeJSON(w, 200, merged(map[string]any{
+		document := map[string]any{
 			"issuer": issuer, "authorization_endpoint": issuer + "/authorize?tenant=alpha&client_id=wrong", "token_endpoint": issuer + "/token",
 			"code_challenge_methods_supported": []string{"S256"},
-		}, options.discovery))
+		}
+		if options.device != nil {
+			document["device_authorization_endpoint"] = issuer + "/device"
+		}
+		writeJSON(w, 200, merged(document, options.discovery))
 	})
+	if options.device != nil {
+		idp.handle("/device", options.device)
+	}
 	idp.handle("/token", func(w http.ResponseWriter, r *http.Request) {
 		if options.token != nil {
 			options.token(w, r)
 			return
 		}
+		claims := map[string]any{"iss": issuer, "aud": clientID, "sub": "user-123", "exp": time.Now().Unix() + 3600}
 		authMu.Lock()
-		nonce := run.authURL.Query().Get("nonce")
+		if run.authURL != nil { // the device flow has no authorization URL and no nonce
+			claims["nonce"] = run.authURL.Query().Get("nonce")
+		}
 		authMu.Unlock()
-		claims := merged(map[string]any{"iss": issuer, "aud": clientID, "sub": "user-123", "exp": time.Now().Unix() + 3600, "nonce": nonce}, options.claims)
+		claims = merged(claims, options.claims)
 		if claims["iss"] == "SLASH" {
 			claims["iss"] = issuer + "/"
 		}
@@ -1521,6 +1532,123 @@ func TestDirectOIDCLogin(t *testing.T) {
 }
 
 // ---- direct OIDC login entered at login -------------------------------------------------------------------
+
+func TestOIDCDeviceCode(t *testing.T) {
+	const clientID = "example-client-id"
+	device := func(w http.ResponseWriter, r *http.Request) {
+		issuer := "https://" + r.Host
+		writeJSON(w, 200, map[string]any{
+			"device_code": "device-code", "user_code": "WDJB-MJHT", "verification_uri": issuer + "/activate",
+			"verification_uri_complete": issuer + "/activate?user_code=WDJB-MJHT", "expires_in": 600, "interval": 1,
+		})
+	}
+	enabled := map[string]any{"issuer": "ISSUER", "clientId": clientID, "deviceCode": true}
+	shortSecond := func(t *testing.T) {
+		saved := oidcDeviceSecond
+		oidcDeviceSecond = time.Millisecond
+		t.Cleanup(func() { oidcDeviceSecond = saved })
+	}
+
+	t.Run("polls the token endpoint until the user approves the code", func(t *testing.T) {
+		shortSecond(t)
+		var polls atomic.Int32
+		run := runOidcLogin(t, oidcOptions{hasOIDC: true, oidc: enabled, device: device, token: func(w http.ResponseWriter, r *http.Request) {
+			switch polls.Add(1) {
+			case 1:
+				writeJSON(w, 400, map[string]any{"error": "authorization_pending"})
+			case 2:
+				writeJSON(w, 400, map[string]any{"error": "slow_down"})
+			default:
+				writeJSON(w, 200, map[string]any{"refresh_token": "refresh-new", "id_token": idToken(map[string]any{
+					"iss": "https://" + r.Host, "aud": clientID, "sub": "user-123", "exp": time.Now().Unix() + 3600,
+				})})
+			}
+		}})
+		if run.err != nil {
+			t.Fatal(run.err)
+		}
+		issuer := run.idp.URL
+		// No loopback listener and no authorization URL: only the code and the bare verification URI are shown.
+		if run.authURL != nil {
+			t.Errorf("authorization URL = %s", run.authURL)
+		}
+		var shown []ai.AuthDeviceCodeEvent
+		for _, event := range run.script.events {
+			if code, ok := event.(ai.AuthDeviceCodeEvent); ok {
+				shown = append(shown, code)
+			}
+		}
+		if len(shown) != 1 || shown[0].UserCode != "WDJB-MJHT" || shown[0].VerificationURI != issuer+"/activate" || *shown[0].ExpiresInSeconds != 600 {
+			t.Errorf("device code events = %+v", shown)
+		}
+		requests := run.idp.log()
+		var paths []string
+		for _, request := range requests {
+			paths = append(paths, request.method+" "+request.path)
+			if request.header.Get("x-gateway-secret") != "" || request.header.Get("Authorization") != "" {
+				t.Errorf("gateway headers reached the IdP: %v", request.header)
+			}
+		}
+		if want := []string{"GET " + oidcDiscoveryPath, "POST /device", "POST /token", "POST /token", "POST /token"}; !slices.Equal(paths, want) {
+			t.Fatalf("requests = %q", paths)
+		}
+		start, _ := url.ParseQuery(requests[1].body)
+		if len(start) != 4 || start.Get("client_id") != clientID || start.Get("scope") != "openid" || start.Get("code_challenge_method") != "S256" {
+			t.Errorf("device authorization form = %v", start)
+		}
+		poll, _ := url.ParseQuery(requests[4].body)
+		if len(poll) != 4 || poll.Get("grant_type") != "urn:ietf:params:oauth:grant-type:device_code" || poll.Get("device_code") != "device-code" || poll.Get("client_id") != clientID {
+			t.Errorf("token form = %v", poll)
+		}
+		if pkceChallenge(poll.Get("code_verifier")) != start.Get("code_challenge") {
+			t.Errorf("code_verifier does not match code_challenge")
+		}
+		for name, want := range map[string]string{"flow": oidcFlow, "baseUrl": "https://proxy.example.com", "issuer": issuer, "clientId": clientID, "tokenEndpoint": issuer + "/token", "subject": "user-123"} {
+			if got := extra(t, run.credential, name); got != want {
+				t.Errorf("%s = %q, want %q", name, got, want)
+			}
+		}
+		if run.credential.Refresh != "refresh-new" || run.credential.Scope != "openid" {
+			t.Errorf("credential = %+v", run.credential)
+		}
+	})
+
+	reply := func(status int, body map[string]any) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, status, body) }
+	}
+	for _, c := range []struct {
+		name    string
+		options oidcOptions
+		message string
+	}{
+		{"a denied code", oidcOptions{oidc: enabled, device: device, token: reply(400, map[string]any{"error": "access_denied"})}, "OIDC token exchange rejected (access_denied)"},
+		{"an id_token for another client", oidcOptions{oidc: enabled, device: device, claims: map[string]any{"aud": "other-client"}}, "OIDC id_token has invalid aud"},
+		{"an identity provider without a device endpoint", oidcOptions{oidc: enabled}, "OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in"},
+		{"a non-https device endpoint", oidcOptions{oidc: enabled, device: device, discovery: map[string]any{"device_authorization_endpoint": "http://idp.example.com/device"}}, "OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in"},
+		{"a non-https verification URI", oidcOptions{oidc: enabled, device: reply(200, map[string]any{"device_code": "device-code", "user_code": "WDJB-MJHT", "verification_uri": "http://idp.example.com/activate", "expires_in": 600})}, "OIDC device authorization returned an invalid response"},
+		{"a rejected device authorization", oidcOptions{oidc: enabled, device: reply(400, map[string]any{"error": "unauthorized_client"})}, "OIDC device authorization rejected (unauthorized_client)"},
+		{"a non-boolean setting", oidcOptions{oidc: map[string]any{"issuer": "ISSUER", "clientId": clientID, "deviceCode": "yes"}}, "Invalid LiteLLM oidc.deviceCode setting: expected true or false"},
+	} {
+		t.Run("rejects "+c.name, func(t *testing.T) {
+			shortSecond(t)
+			c.options.hasOIDC = true
+			run := runOidcLogin(t, c.options)
+			if run.err == nil || run.err.Error() != c.message {
+				t.Errorf("error = %v, want %q", run.err, c.message)
+			}
+		})
+	}
+
+	t.Run("stays off unless the setting asks for it", func(t *testing.T) {
+		run := runOidcLogin(t, oidcOptions{device: device})
+		if run.err != nil {
+			t.Fatal(run.err)
+		}
+		if run.idp.count("/device") != 0 || run.authURL == nil {
+			t.Errorf("requests = %+v", run.idp.log())
+		}
+	})
+}
 
 func TestOIDCEnteredAtLogin(t *testing.T) {
 	const proxyURL, clientID = "https://proxy.example.com", "example-client-id"
