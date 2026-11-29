@@ -1548,6 +1548,57 @@ func TestOIDCDeviceCode(t *testing.T) {
 		oidcDeviceSecond = time.Millisecond
 		t.Cleanup(func() { oidcDeviceSecond = saved })
 	}
+	deviceWith := func(fields map[string]any) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			issuer := "https://" + r.Host
+			body := map[string]any{
+				"device_code": "device-code", "user_code": "WDJB-MJHT", "verification_uri": issuer + "/activate",
+				"expires_in": 600, "interval": 1,
+			}
+			for key, value := range fields {
+				body[key] = value
+			}
+			writeJSON(w, 200, body)
+		}
+	}
+
+	// RFC 8628 sets no upper bound on `interval`; capping it polled far more often than asked. A wait past
+	// the deadline is observable here as the login expiring without ever reaching the token endpoint.
+	t.Run("waits the interval the identity provider asked for, however long", func(t *testing.T) {
+		var polls atomic.Int32
+		run := runOidcLogin(t, oidcOptions{hasOIDC: true, oidc: enabled,
+			device: deviceWith(map[string]any{"interval": 120, "expires_in": 60}),
+			token: func(w http.ResponseWriter, r *http.Request) {
+				polls.Add(1)
+				writeJSON(w, 400, map[string]any{"error": "authorization_pending"})
+			}})
+
+		if run.err == nil || run.err.Error() != "OIDC device login expired" {
+			t.Fatalf("err = %v", run.err)
+		}
+		if got := polls.Load(); got != 0 {
+			t.Errorf("token polls = %d, want 0", got)
+		}
+	})
+
+	// The 503 is transient, so the 1 second interval doubles to 2 and the next wait runs past the 3 second
+	// deadline. Without the backoff it would poll a second time at the original pace.
+	t.Run("slows polling after a request that did not complete", func(t *testing.T) {
+		var polls atomic.Int32
+		run := runOidcLogin(t, oidcOptions{hasOIDC: true, oidc: enabled,
+			device: deviceWith(map[string]any{"interval": 1, "expires_in": 3}),
+			token: func(w http.ResponseWriter, r *http.Request) {
+				polls.Add(1)
+				writeJSON(w, 503, map[string]any{})
+			}})
+
+		if run.err == nil || run.err.Error() != "OIDC device login expired" {
+			t.Fatalf("err = %v", run.err)
+		}
+		if got := polls.Load(); got != 1 {
+			t.Errorf("token polls = %d, want 1", got)
+		}
+	})
 
 	t.Run("polls the token endpoint until the user approves the code", func(t *testing.T) {
 		shortSecond(t)

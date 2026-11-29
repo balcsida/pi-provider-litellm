@@ -2912,6 +2912,50 @@ describe("direct OIDC login", () => {
       oidc: { issuer, clientId, deviceCode: true },
       discovery: { device_authorization_endpoint: deviceEndpoint },
     };
+    const deviceWith = (fields: Record<string, unknown>) => () =>
+      jsonResponse(200, {
+        device_code: "device-code",
+        user_code: "WDJB-MJHT",
+        verification_uri: `${issuer}/activate`,
+        expires_in: 600,
+        interval: 1,
+        ...fields,
+      });
+
+    it("waits the interval the identity provider asked for, however long", async () => {
+      // RFC 8628 sets no upper bound on `interval`; capping it polled far more often than asked. A wait
+      // past the deadline is observable here as the login expiring without ever reaching the token endpoint.
+      let polls = 0;
+      const { error, requests } = await runOidcLogin({
+        ...base,
+        device: deviceWith({ interval: 120, expires_in: 60 }),
+        token: () => {
+          polls += 1;
+          return jsonResponse(400, { error: "authorization_pending" });
+        },
+      });
+
+      expect(error?.message).toBe("OIDC device login expired");
+      expect(polls).toBe(0);
+      expect(requests.filter(({ url }) => url === tokenEndpoint)).toHaveLength(0);
+    });
+
+    it("slows polling after a request that did not complete", async () => {
+      // The 503 is transient, so the 1 second interval doubles to 2 and the next wait runs past the
+      // 3 second deadline. Without the backoff it would poll a second time at the original pace.
+      let polls = 0;
+      const { error } = await runOidcLogin({
+        ...base,
+        device: deviceWith({ interval: 1, expires_in: 3 }),
+        token: () => {
+          polls += 1;
+          return jsonResponse(503, {});
+        },
+      });
+
+      expect(error?.message).toBe("OIDC device login expired");
+      expect(polls).toBe(1);
+    }, 15_000);
 
     it("polls the token endpoint until the user approves the code", async () => {
       let polls = 0;

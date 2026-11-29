@@ -1632,7 +1632,9 @@ async function loginOidcDevice(
   )
     throw new Error("OIDC device authorization returned an invalid response");
   interaction.notify({ type: "device_code", userCode, verificationUri, expiresInSeconds: expiresIn });
-  let intervalMs = (typeof interval === "number" && interval >= 1 && interval <= 60 ? interval : 5) * 1_000;
+  // RFC 8628 treats `interval` as a minimum wait with no upper bound, so a larger one is honored rather
+  // than replaced by a faster default. One past the deadline simply expires the login below.
+  let intervalMs = (typeof interval === "number" && interval >= 1 ? interval : 5) * 1_000;
   const deadline = Date.now() + expiresIn * 1_000;
   while (Date.now() + intervalMs < deadline) {
     await delay(intervalMs, undefined, interaction.signal ? { signal: interaction.signal } : undefined).catch(
@@ -1668,7 +1670,10 @@ async function loginOidcDevice(
       return { ...credential, type: "oauth" };
     }
     if (result.code === "slow_down") intervalMs += 5_000;
-    else if (result.code !== "authorization_pending" && !result.transient) throw new Error(result.message);
+    // RFC 8628 requires polling to slow down after a connection timeout, with exponential backoff
+    // recommended. Every transient failure here is a request that did not complete, so all back off.
+    else if (result.transient) intervalMs *= 2;
+    else if (result.code !== "authorization_pending") throw new Error(result.message);
   }
   throw new Error("OIDC device login expired");
 }

@@ -987,7 +987,9 @@ func loginOidcDevice(ctx context.Context, interaction ai.AuthInteraction, baseUR
 	}
 	notifyAuth(interaction, ai.AuthDeviceCodeEvent{UserCode: userCode, VerificationURI: verificationURI, ExpiresInSeconds: &expiresIn})
 	seconds := 5.0
-	if interval, ok := start["interval"].(float64); ok && interval >= 1 && interval <= 60 {
+	// RFC 8628 treats `interval` as a minimum wait with no upper bound, so a larger one is honored rather
+	// than replaced by a faster default. One past the deadline simply expires the login below.
+	if interval, ok := start["interval"].(float64); ok && interval >= 1 {
 		seconds = interval
 	}
 	deadline := now().Add(time.Duration(expiresIn * float64(time.Second)))
@@ -1017,7 +1019,11 @@ func loginOidcDevice(ctx context.Context, interaction ai.AuthInteraction, baseUR
 		}
 		if failure.code == "slow_down" {
 			seconds += 5
-		} else if failure.code != "authorization_pending" && !failure.transient {
+		} else if failure.transient {
+			// RFC 8628 requires polling to slow down after a connection timeout, with exponential backoff
+			// recommended. Every transient failure here is a request that did not complete, so all back off.
+			seconds *= 2
+		} else if failure.code != "authorization_pending" {
 			return ai.Credential{}, errors.New(failure.message)
 		}
 	}
