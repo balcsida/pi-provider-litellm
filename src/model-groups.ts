@@ -8,6 +8,12 @@ import type { DiscoveredModel, ModelInfoEntry } from "./types.js";
 // on by default, so the model kept thinking (and billing it) with no way to stop it through the
 // effort carrier. 1.110.0 translates that level to `thinking: {"type": "disabled"}`.
 const THINKING_DISABLE_FLOOR: ProxyVersionFloor = [1, 110, 0];
+export const THINKING_DISABLE_FLOOR_VERSION: ProxyVersion = {
+  major: THINKING_DISABLE_FLOOR[0],
+  minor: THINKING_DISABLE_FLOOR[1],
+  patch: THINKING_DISABLE_FLOOR[2],
+  prerelease: false,
+};
 
 const BUILTIN_CONTEXT_WINDOW = 128_000;
 

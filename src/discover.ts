@@ -25,6 +25,7 @@ import {
   reduceModelGroup,
   type SemanticFamily,
   type SemanticModel,
+  THINKING_DISABLE_FLOOR_VERSION,
   wireBoolean,
   wireString,
 } from "./model-groups.js";
@@ -416,6 +417,9 @@ function messagesCompatOf(model: Model<Api>): MessagesBackendCompat | undefined 
 }
 
 const ANTHROPIC_ROUTES: ReadonlySet<string> = new Set(["anthropic"]);
+// Declared routing, not `model_info.litellm_provider`, which is a cost-map lookup of `base_model`:
+// a Bedrock-routed deployment priced through an Azure row must not claim Foundry's beta handling.
+const AZURE_AI_ROUTES: ReadonlySet<string> = new Set(["azure_ai"]);
 
 // LiteLLM dropped the `thinking-binding-controls-2026-08-01` beta header on the way to Azure AI
 // Foundry, so Foundry answered 400 for the `thinking.block_binding` that managed effort sends.
@@ -621,6 +625,23 @@ export function resolveModelInfoCatalog(
   );
   if (!hasBackendIdentity) return undefined;
   const identity = resolveBackendIdentity(entry);
+  // A declared pricing_provider settles which catalog prices the row, so the provider conflict that
+  // withheld the identity no longer decides this lookup. Re-read the row without its routing claim,
+  // which is the half the conflict was about, to get the bare model id the declared catalog is keyed
+  // by. Only the catalog is settled: the identity stays withheld for family and routing decisions.
+  const priced = wireString(entry.model_info?.pricing_provider)?.trim().toLowerCase();
+  if (!identity && priced) {
+    const unrouted = resolveBackendIdentity({
+      ...entry,
+      litellm_params: { ...entry.litellm_params, custom_llm_provider: undefined },
+    });
+    if (!unrouted) return undefined;
+    const record = publicCatalog?.lookup(priced, unrouted.modelId);
+    return {
+      ...adaptPublicCatalogRecord(priced, `${priced}/${unrouted.modelId}`, record),
+      ...nativeMessagesCatalog(entry),
+    };
+  }
   if (!identity) return undefined;
   const provider = resolveCatalogProvider(entry, identity);
   if (provider) {
@@ -851,7 +872,7 @@ function mapFromModelInfoGroup(
           ...(entries.every(
             (entry) =>
               routesOnlyThrough(entry, ANTHROPIC_ROUTES) ||
-              (routesThroughAzureAi(entry) &&
+              (routesOnlyThrough(entry, AZURE_AI_ROUTES) &&
                 proxyVersionAtLeast(options.proxyVersion, AZURE_AI_THINKING_BINDING_FLOOR)),
           )
             ? {}
@@ -950,8 +971,20 @@ function publishesVersionGatedBehavior(
   publicCatalog: PublicCatalog | undefined,
   allowMessages = true,
 ): boolean {
-  if (group.some(transportAwaitsProxyVersion) || group.some(reasoningAwaitsProxyVersion)) {
-    return mapFromModelInfoGroup(group, publicCatalog) !== undefined;
+  if (group.some(transportAwaitsProxyVersion)) return mapFromModelInfoGroup(group, publicCatalog) !== undefined;
+  // A think-by-default route awaits the version only where the off level actually differs across the
+  // floor. A sibling that always thinks, or a declared effort list without `none`, denies the level at
+  // every version, and probing for it would add a failed request and a warning that explains nothing.
+  if (group.some(reasoningAwaitsProxyVersion)) {
+    const below = mapFromModelInfoGroup(group, publicCatalog);
+    if (
+      below !== undefined &&
+      below.thinkingLevelMap?.off !==
+        mapFromModelInfoGroup(group, publicCatalog, { proxyVersion: THINKING_DISABLE_FLOOR_VERSION })?.thinkingLevelMap
+          ?.off
+    ) {
+      return true;
+    }
   }
   // Messages awaits the version only where a proxy at the floor would get it: an
   // endpoint list or a sibling deployment can keep the group on Chat regardless.

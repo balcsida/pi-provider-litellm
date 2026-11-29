@@ -59,9 +59,11 @@
 - `model_info.pricing_provider` (LiteLLM v1.109.0+) is the operator naming the catalog whose rows price a deployment,
   so `resolveCatalogProvider` returns it ahead of every inference, including the conflicts that otherwise withhold an
   identity (a deployment id equal to another provider's catalog key, such as `baseten/zai-org/GLM-5.2` routed through
-  `custom_llm_provider: openai`). LiteLLM itself falls back to `custom_llm_provider` when it is unset. It is a pricing
-  statement, not routing evidence, so `routesOnlyThrough` must keep ignoring it and the strict-tool, Messages and
-  prompt-cache gates never see it. The Go port mirrors it.
+  `custom_llm_provider: openai`). A conflict withholds the identity in `resolveBackendIdentity` before that helper is
+  reached, so `resolveModelInfoCatalog` re-reads the row without its `custom_llm_provider` to get the bare model id the
+  declared catalog is keyed by; without that the declared provider never prices the rows it exists for. It settles the
+  catalog only, so the identity stays withheld for family and routing, and `routesOnlyThrough` must keep ignoring it.
+  LiteLLM itself falls back to `custom_llm_provider` when it is unset. The Go port mirrors it.
 - Keep catalog lookup provider-aware. Unqualified or conflicting identities must not scan every Pi provider catalog.
 - `supported_endpoints` pins transport except for `azure_ai` deployments on a proxy older than LiteLLM v1.103.0 or of
   unknown version. Those releases bridge them to Chat Completions regardless of that cost-map list, so they take
@@ -217,7 +219,9 @@
   does not stop the thinking, so they reach the Chat, Responses and native Messages level maps alike. Pi's Anthropic
   catalog already denies `off` for always-on Claude, but its Bedrock and other hosted catalogs do not, which is where
   this evidence lands. A think-by-default route makes `publishesVersionGatedBehavior` probe on its own, with no
-  transport gate. The Go port mirrors both.
+  transport gate, but only where the published `off` level actually differs across the floor: a sibling that always
+  thinks denies it at every version, and probing for that would add a failed request and a warning explaining nothing.
+  The Go port mirrors both.
 - Close thinking levels against the protocol and accepted carrier actually used after wildcard expansion. Responses compatibility contains only Responses fields.
 - GPT-5.5 and later reject `reasoning_effort` with function tools on Chat Completions. Discovery sets `litellmPolicy.dropToolReasoning` for Chat routes when any deployment's backend id (never the route name) is GPT-5.5+, and wildcard combinators take any parent's flag: dropping reasoning only degrades a request, keeping it fails one. The request hook uses the route name only for a model without `litellmBackendFamily` evidence. It sends the model's declared `thinkingLevelMap.off` effort, and without one omits the field, except under `explicitToolReasoningOff` (GPT-6+ backend evidence, or the route name without evidence), which sends `none` because GPT-6 falls back to its default effort when the field is omitted. `off: null` from `NO_TRANSMISSIBLE_LEVELS` means no carrier evidence, not a model that cannot turn reasoning off.
 
@@ -230,7 +234,7 @@
   cache (`kyma/claude-fable-5`). An absent flag is not a denial. The Go port mirrors it.
 - `promptCache: { short: 1800 }` (OpenAI's and Azure's documented 30-minute default minimum for GPT-5.6 and later) needs every deployment's backend id, never the route name, to be OpenAI-family GPT-5.6+, routed (`routesOnlyThrough`) only through `openai`, `azure` or `azure_ai`, on Responses only. Relays such as OpenRouter or Copilot document no lifetime of their own. No `long`: the 12-hour lifetime needs `prompt_cache_options.ttl`, which Pi's long retention does not send. Same inheritance and Go mirror as the Claude rule.
 - Native Messages requires unanimous compatible Claude deployment evidence; evidence-free fallback and health discovery never select it. Keep Messages compatibility separate from Chat and Responses fields.
-- Native Messages routes declare `supportsMidConvoEffort: false` unless every deployment routes only through Anthropic (`routesOnlyThrough`, as for strict tools), or through `azure_ai` on a proxy reporting LiteLLM v1.109.0 or later (`AZURE_AI_THINKING_BINDING_FLOOR`), the release that stopped dropping the `thinking-binding-controls-2026-08-01` beta header on the way to Foundry: managed effort sends `thinking.block_binding` with its betas, and a hosted Claude endpoint rejects it without that header. Those groups already probe for the Messages floor, so the gate adds no request. No release is evidence for Bedrock or Vertex, which stay denied. `closeSerializerPolicy` keeps that field so the offline cache does not drop the denial; the Go port mirrors both.
+- Native Messages routes declare `supportsMidConvoEffort: false` unless every deployment routes only through Anthropic (`routesOnlyThrough`, as for strict tools), or only through `azure_ai` on a proxy reporting LiteLLM v1.109.0 or later (`AZURE_AI_THINKING_BINDING_FLOOR`), the release that stopped dropping the `thinking-binding-controls-2026-08-01` beta header on the way to Foundry: managed effort sends `thinking.block_binding` with its betas, and a hosted Claude endpoint rejects it without that header. Read the azure_ai grant from declared routing, never `routesThroughAzureAi`, whose `model_info.litellm_provider` arm is a cost-map lookup: a Bedrock-routed deployment priced through an Azure row reaches Bedrock, where the beta means nothing. Those groups already probe for the Messages floor, so the gate adds no request. No release is evidence for Bedrock or Vertex, which stay denied. `closeSerializerPolicy` keeps that field so the offline cache does not drop the denial; the Go port mirrors both.
 - Strict tools require every deployment's declared routing (`custom_llm_provider` and the `litellm_params.model` prefix) to name Anthropic. `model_info.litellm_provider` is a cost-map lookup of `base_model`, not routing, and `supports_response_schema` / `supports_native_structured_output` describe JSON output, not tool definitions; neither is strict-tool evidence.
 - Chat Completions `strict` tool schemas: since Pi 0.87 the `openai-completions` default for unknown endpoints is
   `supportsStrictMode: false`, so LiteLLM Chat routes send no `strict` field. Pi only ever sent `strict: true` for tools

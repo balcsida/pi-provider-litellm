@@ -1325,6 +1325,34 @@ describe("discoverModels via /model/info", () => {
     });
   });
 
+  it("prices a conflicting identity from its declared pricing_provider", async () => {
+    // base_model names Anthropic while the route is declared through Bedrock, so the identity is
+    // withheld and nothing could price it. The operator's pricing_provider settles the catalog, which
+    // is what the earlier unit test on resolveCatalogProvider alone never proved reachable from here.
+    const row = (pricingProvider?: string) => ({
+      model_name: "team-claude",
+      litellm_params: { model: "bedrock/claude-sonnet-5-5", custom_llm_provider: "bedrock" },
+      model_info: {
+        mode: "chat",
+        base_model: "anthropic/claude-sonnet-5-5",
+        ...(pricingProvider ? { pricing_provider: pricingProvider } : {}),
+      },
+    });
+    const discoverRow = async (pricingProvider?: string) => {
+      vi.restoreAllMocks();
+      mockEndpoints({ "/model/info": () => jsonResponse(200, { data: [row(pricingProvider)] }) });
+      return (await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false })).models[0];
+    };
+
+    const priced = await discoverRow("anthropic");
+    const unpriced = await discoverRow();
+
+    expect(priced).toMatchObject({ contextWindow: 1_000_000, cost: { input: 2, output: 10 } });
+    // Without the declaration the conflict still withholds everything, so the window is the default.
+    expect(unpriced?.contextWindow).toBe(128_000);
+    expect(unpriced?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
+
   it("denies the off level for a backend whose thinking is always on", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       jsonResponse(200, {
@@ -6244,23 +6272,25 @@ describe("discoverModels proxy version gate", () => {
     expect((models[0]?.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort).toBe(denied);
   });
 
-  it("keeps mid-conversation effort denied for a non-Azure hosted Claude however new the proxy is", async () => {
-    // The beta forwarding fix was azure_ai's; no release proves Bedrock or Vertex accept the binding.
-    const bedrockClaude = {
+  it("keeps mid-conversation effort denied for a hosted Claude a pricing label calls azure_ai", async () => {
+    // `model_info.litellm_provider` is a cost-map lookup of base_model, not routing. A Bedrock-routed
+    // deployment priced through an Azure row reaches Bedrock, where the binding beta means nothing, so
+    // only declared azure_ai routing may take the 1.109.0 grant.
+    const bedrockPricedAsAzure = {
       model_name: "claude-opus-5-5",
       litellm_params: { model: "bedrock/claude-opus-5-5", custom_llm_provider: "bedrock" },
-      model_info: { mode: "chat", litellm_provider: "bedrock", supports_reasoning: true },
+      model_info: { mode: "chat", litellm_provider: "azure_ai", supports_reasoning: true },
     };
     mockEndpoints({
-      "/model/info": () => jsonResponse(200, { data: [bedrockClaude] }),
+      "/model/info": () => jsonResponse(200, { data: [bedrockPricedAsAzure] }),
       [VERSION_PROBE]: versionReply("1.111.1"),
     });
 
     const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
 
-    if (models[0]?.api === "anthropic-messages") {
-      expect((models[0]?.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort).toBe(false);
-    }
+    // Asserted unconditionally: a guarded check would pass silently if the route stopped reaching Messages.
+    expect(models[0]?.api).toBe("anthropic-messages");
+    expect((models[0]?.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort).toBe(false);
   });
 
   // Until 1.110.0 `reasoning_effort: "none"` sent nothing to a think-by-default backend, so it kept
@@ -6306,6 +6336,29 @@ describe("discoverModels proxy version gate", () => {
     await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
 
     expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(1);
+  });
+
+  it("does not ask for the version when a sibling denies the off level at every version", async () => {
+    // A deployment that always thinks denies off whatever the proxy is, so the group's published off
+    // level cannot depend on the version and the probe would only add a failed request and a warning.
+    const alwaysOn = {
+      model_name: "opus-5",
+      litellm_params: {
+        model: "bedrock/claude-opus-5",
+        custom_llm_provider: "bedrock",
+        allowed_openai_params: ["reasoning_effort"],
+      },
+      model_info: { mode: "chat", supports_reasoning: true, thinking_always_on: true },
+    };
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [thinkByDefault, alwaysOn] }),
+      [VERSION_PROBE]: versionReply("1.110.0"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(0);
+    expect(models[0]?.thinkingLevelMap?.off).toBeNull();
   });
 
   it.each([

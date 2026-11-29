@@ -247,6 +247,10 @@ func messagesCompatOf(model *ai.GeneratedModel) *modelgroups.MessagesBackendComp
 
 var anthropicRoutes = map[string]bool{"anthropic": true}
 
+// azureAIRoutes is declared routing, not model_info.litellm_provider, which is a cost-map lookup of
+// base_model: a Bedrock-routed deployment priced through an Azure row must not claim Foundry's beta handling.
+var azureAIRoutes = map[string]bool{"azure_ai": true}
+
 // messagesStrictToolEvidence: the Anthropic catalog describes the Anthropic API, so only deployments
 // whose declared routing names Anthropic keep its grant. A hosted route (Bedrock, Vertex) can reject
 // tools[].strict for the same model, and LiteLLM reports no per-route strict-tool capability, so it
@@ -508,21 +512,32 @@ func ResolveModelInfoCatalog(entry types.ModelInfoEntry, publicCatalog catalog.P
 		return nil
 	}
 	identity := backend.ResolveIdentity(entry)
+	// A declared pricing_provider settles which catalog prices the row, so the provider conflict that
+	// withheld the identity no longer decides this lookup. Re-read the row without its routing claim, the
+	// half the conflict was about, for the bare model id that catalog is keyed by. Only the catalog is
+	// settled: the identity stays withheld for family and routing decisions.
+	priced := ""
+	if entry.ModelInfo != nil {
+		priced = lowerTrim(entry.ModelInfo.PricingProvider)
+	}
+	if identity == nil && priced != "" {
+		unrouted := entry
+		if entry.LiteLLMParams != nil {
+			params := *entry.LiteLLMParams
+			params.CustomLLMProvider = ""
+			unrouted.LiteLLMParams = &params
+		}
+		identity = backend.ResolveIdentity(unrouted)
+		if identity == nil {
+			return nil
+		}
+		return lookupCatalog(entry, publicCatalog, priced, identity.ModelID, priced+"/"+identity.ModelID)
+	}
 	if identity == nil {
 		return nil
 	}
 	lookup := func(provider string) *modelgroups.CatalogResolution {
-		var record *catalog.PublicCatalogRecord
-		if publicCatalog != nil {
-			record = publicCatalog.Lookup(provider, identity.ModelID)
-		}
-		resolution := adaptPublicCatalogRecord(provider, identity.QualifiedID, record)
-		if native, ok := nativeMessagesCatalog(entry); ok {
-			resolution.MessagesCompat = native.MessagesCompat
-			resolution.MessagesStrictTools = native.MessagesStrictTools
-			resolution.MessagesThinkingLevelMap = native.MessagesThinkingLevelMap
-		}
-		return &resolution
+		return lookupCatalog(entry, publicCatalog, provider, identity.ModelID, identity.QualifiedID)
 	}
 	if provider := backend.ResolveCatalogProvider(entry); provider != "" {
 		return lookup(provider)
@@ -531,6 +546,21 @@ func ResolveModelInfoCatalog(entry types.ModelInfoEntry, publicCatalog catalog.P
 		return nil
 	}
 	return lookup(publicCatalogProviderByFamily[identity.Family])
+}
+
+// lookupCatalog prices an entry from one provider's catalog row, keeping its native Messages fields.
+func lookupCatalog(entry types.ModelInfoEntry, publicCatalog catalog.PublicCatalog, provider, modelID, qualifiedID string) *modelgroups.CatalogResolution {
+	var record *catalog.PublicCatalogRecord
+	if publicCatalog != nil {
+		record = publicCatalog.Lookup(provider, modelID)
+	}
+	resolution := adaptPublicCatalogRecord(provider, qualifiedID, record)
+	if native, ok := nativeMessagesCatalog(entry); ok {
+		resolution.MessagesCompat = native.MessagesCompat
+		resolution.MessagesStrictTools = native.MessagesStrictTools
+		resolution.MessagesThinkingLevelMap = native.MessagesThinkingLevelMap
+	}
+	return &resolution
 }
 
 // awaitEnrichmentWithinBudget is awaitEnrichmentWithinBudget: it returns the zero value when the budget

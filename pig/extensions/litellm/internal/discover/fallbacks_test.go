@@ -2481,18 +2481,47 @@ func TestFallbacks_VersionGateDecidesAzureAIClaudeMidConversationEffortForTheRep
 	}
 }
 
-func TestFallbacks_VersionGateKeepsMidConversationEffortDeniedForANonAzureHostedClaudeHoweverNewTheProxyIs(t *testing.T) {
-	// The beta forwarding fix was azure_ai's; no release proves Bedrock or Vertex accept the binding.
-	bedrockClaude := `{"model_name":"claude-opus-5-5","litellm_params":{"model":"bedrock/claude-opus-5-5","custom_llm_provider":"bedrock"},` +
-		`"model_info":{"mode":"chat","litellm_provider":"bedrock","supports_reasoning":true}}`
+func TestFallbacks_VersionGateKeepsMidConversationEffortDeniedForAHostedClaudeAPricingLabelCallsAzureAI(t *testing.T) {
+	// model_info.litellm_provider is a cost-map lookup of base_model, not routing: a Bedrock-routed
+	// deployment priced through an Azure row reaches Bedrock, so only declared azure_ai routing takes the grant.
+	bedrockPricedAsAzure := `{"model_name":"claude-opus-5-5","litellm_params":{"model":"bedrock/claude-opus-5-5","custom_llm_provider":"bedrock"},` +
+		`"model_info":{"mode":"chat","litellm_provider":"azure_ai","supports_reasoning":true}}`
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info":  fbData(bedrockClaude),
+		"/model/info":  fbData(bedrockPricedAsAzure),
 		fbVersionProbe: fbVersionReply("1.111.1"),
 	})
 
-	if model := result.Models[0]; model.API == ai.APIAnthropicMessages &&
-		(model.Compat == nil || model.Compat.SupportsMidConvoEffort == nil || *model.Compat.SupportsMidConvoEffort) {
+	model := result.Models[0]
+	if model.API != ai.APIAnthropicMessages {
+		t.Fatalf("api = %s, want anthropic-messages", model.API)
+	}
+	if model.Compat == nil || model.Compat.SupportsMidConvoEffort == nil || *model.Compat.SupportsMidConvoEffort {
 		t.Errorf("compat = %s, want supportsMidConvoEffort false", modelInfoBJSON(model.Compat))
+	}
+}
+
+func TestFallbacks_PricesAConflictingIdentityFromItsDeclaredPricingProvider(t *testing.T) {
+	row := func(pricing string) string {
+		extra := ""
+		if pricing != "" {
+			extra = `,"pricing_provider":"` + pricing + `"`
+		}
+		return `{"model_name":"team-claude","litellm_params":{"model":"bedrock/claude-sonnet-5-5","custom_llm_provider":"bedrock"},` +
+			`"model_info":{"mode":"chat","base_model":"anthropic/claude-sonnet-5-5"` + extra + `}}`
+	}
+	discoverRow := func(pricing string) types.DiscoveredModel {
+		result, _ := fbDiscover(t, map[string]http.HandlerFunc{"/model/info": fbData(row(pricing))})
+		return result.Models[0]
+	}
+
+	priced := discoverRow("anthropic")
+	unpriced := discoverRow("")
+
+	if priced.ContextWindow != 1_000_000 || priced.Cost.Input != 2 || priced.Cost.Output != 10 {
+		t.Errorf("priced = window %d cost %+v, want 1000000 and input 2 output 10", priced.ContextWindow, priced.Cost)
+	}
+	if unpriced.ContextWindow != 128_000 || unpriced.Cost.Input != 0 || unpriced.Cost.Output != 0 {
+		t.Errorf("unpriced = window %d cost %+v, want the default window and zero cost", unpriced.ContextWindow, unpriced.Cost)
 	}
 }
 
@@ -2527,6 +2556,22 @@ func TestFallbacks_VersionGateAsksForTheVersionForAThinkByDefaultRouteThatNeedsN
 
 	if got := fbCount(proxy.Requests(), fbVersionProbe); got != 1 {
 		t.Errorf("version probes = %d, want 1", got)
+	}
+}
+
+func TestFallbacks_VersionGateDoesNotAskForTheVersionWhenASiblingDeniesTheOffLevelAtEveryVersion(t *testing.T) {
+	alwaysOn := `{"model_name":"opus-5","litellm_params":{"model":"bedrock/claude-opus-5","custom_llm_provider":"bedrock",` +
+		`"allowed_openai_params":["reasoning_effort"]},"model_info":{"mode":"chat","supports_reasoning":true,"thinking_always_on":true}}`
+	result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+		"/model/info":  fbData(fbThinkByDefault, alwaysOn),
+		fbVersionProbe: fbVersionReply("1.110.0"),
+	})
+
+	if got := fbCount(proxy.Requests(), fbVersionProbe); got != 0 {
+		t.Errorf("version probes = %d, want 0", got)
+	}
+	if off, ok := result.Models[0].ThinkingLevelMap["off"]; !ok || off != nil {
+		t.Errorf("off = %v (present %t), want null", off, ok)
 	}
 }
 

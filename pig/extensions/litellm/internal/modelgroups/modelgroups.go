@@ -459,6 +459,9 @@ func reportedLevel(entry types.ModelInfoEntry, level ai.ModelThinkingLevel, prox
 // thinking is on by default; 1.110.0 translates it to `thinking: {"type": "disabled"}`.
 var thinkingDisableFloor = proxyversion.Floor{1, 110, 0}
 
+// ThinkingDisableFloorVersion is a proxy version exactly at that floor.
+var ThinkingDisableFloorVersion = proxyversion.Version{Major: thinkingDisableFloor[0], Minor: thinkingDisableFloor[1], Patch: thinkingDisableFloor[2]}
+
 func isTrue(value *bool) bool  { return value != nil && *value }
 func isFalse(value *bool) bool { return value != nil && !*value }
 

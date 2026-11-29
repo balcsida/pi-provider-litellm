@@ -158,7 +158,7 @@ func mapFromModelInfoGroup(
 		// deployment routes solely through Anthropic, or through azure_ai on a proxy that forwards the beta.
 		if slices.ContainsFunc(entries, func(entry types.ModelInfoEntry) bool {
 			return !backend.RoutesOnlyThrough(entry, anthropicRoutes) &&
-				!(routesThroughAzureAI(entry) && proxyversion.AtLeast(options.proxyVersion, azureAIThinkingBindingFloor))
+				!(backend.RoutesOnlyThrough(entry, azureAIRoutes) && proxyversion.AtLeast(options.proxyVersion, azureAIThinkingBindingFloor))
 		}) {
 			messagesCompat.SupportsMidConvoEffort = boolPtr(false)
 		}
@@ -308,8 +308,20 @@ func reasoningAwaitsProxyVersion(entry types.ModelInfoEntry) bool {
 // thinking level decided by the proxy version. Mapping without collectors leaves no diagnostic behind,
 // and whether a group is published does not depend on the version.
 func publishesVersionGatedBehavior(group []types.ModelInfoEntry, publicCatalog catalog.PublicCatalog, allowMessages bool) bool {
-	if slices.ContainsFunc(group, transportAwaitsProxyVersion) || slices.ContainsFunc(group, reasoningAwaitsProxyVersion) {
+	if slices.ContainsFunc(group, transportAwaitsProxyVersion) {
 		return mapFromModelInfoGroup(group, publicCatalog, nil) != nil
+	}
+	// A think-by-default route awaits the version only where the off level differs across the floor. A
+	// sibling that always thinks, or a declared effort list without `none`, denies it at every version,
+	// and probing would add a failed request and a warning that explains nothing.
+	if slices.ContainsFunc(group, reasoningAwaitsProxyVersion) {
+		below := mapFromModelInfoGroup(group, publicCatalog, nil)
+		if below != nil {
+			atFloor := mapFromModelInfoGroup(group, publicCatalog, &groupOptions{proxyVersion: &modelgroups.ThinkingDisableFloorVersion})
+			if !offLevelEqual(below, atFloor) {
+				return true
+			}
+		}
 	}
 	// Messages awaits the version only where a proxy at the floor would get it: an endpoint list or a
 	// sibling deployment can keep the group on Chat regardless.
@@ -319,6 +331,19 @@ func publishesVersionGatedBehavior(group []types.ModelInfoEntry, publicCatalog c
 	floor := &proxyversion.Version{Major: azureAIMessagesFloor[0], Minor: azureAIMessagesFloor[1], Patch: azureAIMessagesFloor[2]}
 	model := mapFromModelInfoGroup(group, publicCatalog, &groupOptions{proxyVersion: floor})
 	return model != nil && model.API == ai.APIAnthropicMessages
+}
+
+// offLevelEqual compares the published `off` entries of two mappings, where absent and null differ.
+func offLevelEqual(a, b *types.DiscoveredModel) bool {
+	if b == nil {
+		return false
+	}
+	av, aok := a.ThinkingLevelMap["off"]
+	bv, bok := b.ThinkingLevelMap["off"]
+	if aok != bok {
+		return false
+	}
+	return (av == nil) == (bv == nil) && (av == nil || *av == *bv)
 }
 
 // mapFromModelsList: an evidence-free fallback entry has no deployment or adapter evidence. Its route
