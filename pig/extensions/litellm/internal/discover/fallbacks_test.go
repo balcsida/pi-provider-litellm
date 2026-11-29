@@ -798,7 +798,7 @@ func TestFallbacks_WildcardCombinesOverlappingMetadataConservativelyRegardlessOf
 		})
 
 		fbEqual(t, result.Models, `[{"id":"team/claude-sonnet-4-6","name":"Claude Sonnet 4.6","api":"openai-completions",`+
-			`"litellmDiscoveryVersion":16,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
+			`"litellmDiscoveryVersion":17,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
 			`"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75},`+
 			`"compat":{"supportsStore":false,"cacheControlFormat":"anthropic"}}]`)
 	}
@@ -1335,8 +1335,8 @@ func TestFallbacks_VersionGateWarnsOnceNamingTheDependentRoutesWhenTheProxyCanno
 			}
 
 			fbExpectStrings(t, fbVersionLines(stderr),
-				"LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 azure_ai route(s) "+
-					"whose transport depends on it stay on Chat Completions: claude-opus-5-5, gpt-6-astra\n")
+				"LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 route(s) "+
+					"whose transport or off thinking level depends on it keep the conservative fallback: claude-opus-5-5, gpt-6-astra\n")
 		})
 	}
 }
@@ -1368,8 +1368,8 @@ func TestFallbacks_VersionGateWarnsAboutIDsExpandedFromAnAzureAIWildcardRouteAnd
 		fbVersionProbe:           fbDropConnection,
 	})
 
-	const prefix = "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 azure_ai route(s) " +
-		"whose transport depends on it stay on Chat Completions: "
+	const prefix = "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 route(s) " +
+		"whose transport or off thinking level depends on it keep the conservative fallback: "
 	fbExpectStrings(t, fbVersionLines(wildcard), prefix+"foundry/claude-opus-5-5\n")
 	fbExpectStrings(t, fbVersionLines(health), prefix+"gpt-6-astra\n")
 }
@@ -2452,6 +2452,96 @@ func TestFallbacks_NativeMessagesLeavesMidConversationEffortUndeclaredForARouteO
 	}
 }
 
+func TestFallbacks_VersionGateDecidesAzureAIClaudeMidConversationEffortForTheReportedProxyVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		denied  bool
+	}{
+		{"1.109.0", false},
+		{"1.110.4", false},
+		{"1.108.21", true},
+		{"1.109.0-rc.1", true},
+		{"1.106.4", true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info":  fbData(fbAzureAIClaude),
+				fbVersionProbe: fbVersionReply(tc.version),
+			})
+
+			model := result.Models[0]
+			if model.API != ai.APIAnthropicMessages || model.Compat == nil {
+				t.Fatalf("api = %s compat = %s", model.API, modelInfoBJSON(model.Compat))
+			}
+			if tc.denied != (model.Compat.SupportsMidConvoEffort != nil && !*model.Compat.SupportsMidConvoEffort) ||
+				(!tc.denied && model.Compat.SupportsMidConvoEffort != nil) {
+				t.Errorf("supportsMidConvoEffort = %v, denied want %v", model.Compat.SupportsMidConvoEffort, tc.denied)
+			}
+		})
+	}
+}
+
+func TestFallbacks_VersionGateKeepsMidConversationEffortDeniedForANonAzureHostedClaudeHoweverNewTheProxyIs(t *testing.T) {
+	// The beta forwarding fix was azure_ai's; no release proves Bedrock or Vertex accept the binding.
+	bedrockClaude := `{"model_name":"claude-opus-5-5","litellm_params":{"model":"bedrock/claude-opus-5-5","custom_llm_provider":"bedrock"},` +
+		`"model_info":{"mode":"chat","litellm_provider":"bedrock","supports_reasoning":true}}`
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info":  fbData(bedrockClaude),
+		fbVersionProbe: fbVersionReply("1.111.1"),
+	})
+
+	if model := result.Models[0]; model.API == ai.APIAnthropicMessages &&
+		(model.Compat == nil || model.Compat.SupportsMidConvoEffort == nil || *model.Compat.SupportsMidConvoEffort) {
+		t.Errorf("compat = %s, want supportsMidConvoEffort false", modelInfoBJSON(model.Compat))
+	}
+}
+
+const fbThinkByDefault = `{"model_name":"opus-5","litellm_params":{"model":"bedrock/claude-opus-5","custom_llm_provider":"bedrock",` +
+	`"allowed_openai_params":["reasoning_effort"]},"model_info":{"mode":"chat","supports_reasoning":true,` +
+	`"supports_none_reasoning_effort":true,"thinking_on_by_default":true}}`
+
+func TestFallbacks_VersionGateDecidesTheOffLevelOfAThinkByDefaultBackendForTheReportedProxyVersion(t *testing.T) {
+	for _, tc := range []struct{ version, want string }{
+		{"1.110.0", `{"thinkingLevelMap":{"off":"none"}}`},
+		{"1.111.1", `{"thinkingLevelMap":{"off":"none"}}`},
+		{"1.109.5", `{"thinkingLevelMap":{"off":null}}`},
+		{"1.110.0-rc.1", `{"thinkingLevelMap":{"off":null}}`},
+		{"", `{"thinkingLevelMap":{"off":null}}`},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info":  fbData(fbThinkByDefault),
+				fbVersionProbe: fbVersionReply(tc.version),
+			})
+
+			fbMatch(t, result.Models[0], tc.want)
+		})
+	}
+}
+
+func TestFallbacks_VersionGateAsksForTheVersionForAThinkByDefaultRouteThatNeedsNoTransportGate(t *testing.T) {
+	_, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+		"/model/info":  fbData(fbThinkByDefault),
+		fbVersionProbe: fbVersionReply("1.110.0"),
+	})
+
+	if got := fbCount(proxy.Requests(), fbVersionProbe); got != 1 {
+		t.Errorf("version probes = %d, want 1", got)
+	}
+}
+
+func TestFallbacks_DeniesTheOffLevelForABackendWhoseThinkingIsAlwaysOn(t *testing.T) {
+	// An accepted `none` cannot stop thinking the backend always does, and no proxy release can either,
+	// so this needs no version gate.
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(`{"model_name":"custom/always-thinking","litellm_params":{"allowed_openai_params":["reasoning_effort"]},` +
+			`"model_info":{"mode":"chat","supports_reasoning":true,"supports_none_reasoning_effort":true,` +
+			`"thinking_always_on":true,"supports_max_reasoning_effort":true}}`),
+	})
+
+	fbMatch(t, result.Models[0], `{"thinkingLevelMap":{"off":null,"max":"max"}}`)
+}
+
 func TestFallbacks_NativeMessagesKeepsAMidConversationEffortDenialThroughTheOfflineCache(t *testing.T) {
 	forced, denied := true, false
 	cached := types.DiscoveredModel{
@@ -2505,6 +2595,27 @@ func TestFallbacks_PromptCacheDeclaresLifetimesForUnanimousClaudeEvidenceOnNativ
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"anthropic-messages","promptCache":{"short":300,"long":3600}}`)
+}
+
+func TestFallbacks_PromptCacheDeclaresNoneWhenADeploymentReportsItBillsNoPromptCache(t *testing.T) {
+	// A relay can host a Claude generation without prompt caching; the family's documented lifetimes
+	// do not apply to a deployment LiteLLM says has none.
+	messages, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(fbClaudeRow("claude", `,"supports_prompt_caching":false`, "anthropic/claude-sonnet-4-5")),
+	})
+	chat, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"],"supports_prompt_caching":false`,
+			"anthropic/claude-sonnet-4-5")),
+	})
+	absent, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-5")),
+	})
+
+	fbMatch(t, messages.Models[0], `{"api":"anthropic-messages"}`)
+	fbLacks(t, messages.Models[0], "promptCache")
+	fbLacks(t, chat.Models[0], "promptCache")
+	// An absent flag is not a denial.
+	fbMatch(t, absent.Models[0], `{"promptCache":{"short":300,"long":3600}}`)
 }
 
 func TestFallbacks_PromptCacheDeclaresLifetimesForAClaudeBackedChatCompletionsRoute(t *testing.T) {
@@ -2598,6 +2709,15 @@ func TestFallbacks_PromptCacheDeclaresTheThirtyMinuteLifetimeForGpt56AndLaterOnR
 			t.Errorf("%s promptCache = %v, want no long lifetime", model.ID, model.PromptCache)
 		}
 	}
+}
+
+func TestFallbacks_PromptCacheDeclaresNoneForGpt56AndLaterThatReportsItBillsNoPromptCache(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(fbGptRow("sol", "openai/gpt-6.1-sol", `,"supports_prompt_caching":false`)),
+	})
+
+	fbMatch(t, result.Models[0], `{"api":"openai-responses"}`)
+	fbLacks(t, result.Models[0], "promptCache")
 }
 
 func TestFallbacks_PromptCacheDeclaresNoneForGpt56AndLaterOnChatCompletions(t *testing.T) {

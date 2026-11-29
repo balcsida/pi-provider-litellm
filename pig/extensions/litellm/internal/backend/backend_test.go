@@ -257,7 +257,7 @@ func TestResolveBackendIdentity(t *testing.T) {
 				t.Errorf("%s should not be OpenAI", id)
 			}
 		}
-		if DiscoveryVersion != 16 {
+		if DiscoveryVersion != 17 {
 			t.Errorf("DiscoveryVersion = %d", DiscoveryVersion)
 		}
 	})
@@ -336,6 +336,40 @@ func TestResolveCatalogProvider(t *testing.T) {
 		got = ResolveCatalogProvider(types.ModelInfoEntry{ModelInfo: &types.ModelInfoDetails{LiteLLMProvider: "undefined"}, LiteLLMParams: &types.ModelInfoParams{CustomLLMProvider: " azure "}})
 		if got != "azure" {
 			t.Errorf("got %q", got)
+		}
+	})
+}
+
+func TestResolveCatalogProviderPricingProvider(t *testing.T) {
+	t.Run("takes a declared pricing_provider over every inference, including a conflicting one", func(t *testing.T) {
+		// LiteLLM 1.109.0+: the operator names the catalog that prices the deployment.
+		got := ResolveCatalogProvider(types.ModelInfoEntry{
+			ModelInfo:     &types.ModelInfoDetails{BaseModel: "zai-org/GLM-5.2", LiteLLMProvider: "openai", PricingProvider: "baseten"},
+			LiteLLMParams: &types.ModelInfoParams{Model: "openai/zai-org/GLM-5.2", CustomLLMProvider: "openai"},
+		})
+		if got != "baseten" {
+			t.Errorf("got %q", got)
+		}
+		// Trimmed and lowercased like the other wire providers, and a blank one changes nothing.
+		got = ResolveCatalogProvider(types.ModelInfoEntry{ModelInfo: &types.ModelInfoDetails{BaseModel: "gpt-5.2", PricingProvider: "  BaseTen "}})
+		if got != "baseten" {
+			t.Errorf("got %q", got)
+		}
+		got = ResolveCatalogProvider(types.ModelInfoEntry{ModelInfo: &types.ModelInfoDetails{BaseModel: "anthropic/claude-sonnet-5-5", PricingProvider: "   "}})
+		if got != "anthropic" {
+			t.Errorf("got %q", got)
+		}
+	})
+	t.Run("keeps pricing_provider out of routing evidence", func(t *testing.T) {
+		row := types.ModelInfoEntry{
+			ModelInfo:     &types.ModelInfoDetails{BaseModel: "claude-sonnet-5-5", PricingProvider: "anthropic"},
+			LiteLLMParams: &types.ModelInfoParams{Model: "bedrock/claude-sonnet-5-5", CustomLLMProvider: "bedrock"},
+		}
+		if got := ResolveCatalogProvider(row); got != "anthropic" {
+			t.Errorf("got %q", got)
+		}
+		if RoutesOnlyThrough(row, map[string]bool{"anthropic": true}) {
+			t.Error("pricing_provider reached routing evidence")
 		}
 	})
 }

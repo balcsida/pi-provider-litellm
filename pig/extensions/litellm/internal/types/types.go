@@ -27,7 +27,7 @@ const (
 )
 
 // DiscoveryVersion is LITELLM_DISCOVERY_VERSION.
-const DiscoveryVersion = 16
+const DiscoveryVersion = 17
 
 // BackendFamily is a backend vendor family; the empty string means no family.
 type BackendFamily string
@@ -140,6 +140,7 @@ type ModelInfoDetails struct {
 	Mode                           *string  `json:"mode,omitempty"`
 	BaseModel                      string   `json:"base_model,omitempty"`
 	LiteLLMProvider                string   `json:"litellm_provider,omitempty"`
+	PricingProvider                string   `json:"pricing_provider,omitempty"`
 	SupportedEndpoints             []string `json:"supported_endpoints,omitempty"`
 	SupportedOpenAIParams          []string `json:"supported_openai_params,omitempty"`
 	InputCostPerToken              *float64 `json:"input_cost_per_token,omitempty"`
@@ -157,6 +158,9 @@ type ModelInfoDetails struct {
 	SupportsHighReasoningEffort    *bool    `json:"supports_high_reasoning_effort,omitempty"`
 	SupportsXHighReasoningEffort   *bool    `json:"supports_xhigh_reasoning_effort,omitempty"`
 	SupportsMaxReasoningEffort     *bool    `json:"supports_max_reasoning_effort,omitempty"`
+	ThinkingAlwaysOn               *bool    `json:"thinking_always_on,omitempty"`
+	ThinkingOnByDefault            *bool    `json:"thinking_on_by_default,omitempty"`
+	SupportsPromptCaching          *bool    `json:"supports_prompt_caching,omitempty"`
 	SupportsVision                 *bool    `json:"supports_vision,omitempty"`
 }
 

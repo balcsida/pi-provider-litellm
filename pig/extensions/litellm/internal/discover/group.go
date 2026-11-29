@@ -74,7 +74,7 @@ func mapFromModelInfoGroup(
 			resolution.SemanticModel = generation
 		}
 		return &resolution
-	})
+	}, options.proxyVersion)
 	if reduced == nil {
 		return nil
 	}
@@ -153,9 +153,13 @@ func mapFromModelInfoGroup(
 		if reduced.MessagesStrictTools {
 			messagesCompat.SupportsStrictTools = boolPtr(true)
 		}
-		// Managed effort adds thinking.block_binding, which hosted Claude endpoints (Azure among them) reject.
-		// LiteLLM reports no per-route support, so only a group routed solely through Anthropic may keep it.
-		if slices.ContainsFunc(entries, func(entry types.ModelInfoEntry) bool { return !backend.RoutesOnlyThrough(entry, anthropicRoutes) }) {
+		// Managed effort adds thinking.block_binding, which hosted Claude endpoints reject unless the proxy
+		// forwards its beta header. LiteLLM reports no per-route support, so a group keeps it only where every
+		// deployment routes solely through Anthropic, or through azure_ai on a proxy that forwards the beta.
+		if slices.ContainsFunc(entries, func(entry types.ModelInfoEntry) bool {
+			return !backend.RoutesOnlyThrough(entry, anthropicRoutes) &&
+				!(routesThroughAzureAI(entry) && proxyversion.AtLeast(options.proxyVersion, azureAIThinkingBindingFloor))
+		}) {
 			messagesCompat.SupportsMidConvoEffort = boolPtr(false)
 		}
 	}
@@ -260,12 +264,12 @@ func mapFromModelInfoGroup(
 	}
 	relaysAnthropicCache := api == types.APIAnthropicMessages ||
 		(api == types.APIOpenAICompletions && policy.Compat != nil && policy.Compat.CacheControlFormat == "anthropic")
-	if len(families) == 1 && family == types.FamilyClaude && relaysAnthropicCache {
+	if len(families) == 1 && family == types.FamilyClaude && relaysAnthropicCache && !deniesPromptCache(entries) {
 		model.PromptCache = claudePromptCache()
 	}
 	// OpenAI's and Azure's documented 30-minute default minimum for GPT-5.6 and later. No `long`: the 12-hour
 	// lifetime needs `prompt_cache_options.ttl`, which Pi's long retention does not request.
-	if api == types.APIOpenAIResponses && openAIGpt56 {
+	if api == types.APIOpenAIResponses && openAIGpt56 && !deniesPromptCache(entries) {
 		model.PromptCache = ai.ModelPromptCache{"short": 1800}
 	}
 	return model
@@ -279,11 +283,32 @@ func claudePromptCache() ai.ModelPromptCache {
 	return ai.ModelPromptCache{"short": 300, "long": 3600}
 }
 
-// publishesVersionGatedTransport: whether a group that will be published has its transport decided by
-// the proxy version. Mapping without collectors leaves no diagnostic behind, and whether a group is
-// published does not depend on the version.
-func publishesVersionGatedTransport(group []types.ModelInfoEntry, publicCatalog catalog.PublicCatalog, allowMessages bool) bool {
-	if slices.ContainsFunc(group, transportAwaitsProxyVersion) {
+// azureAIThinkingBindingFloor: LiteLLM dropped the `thinking-binding-controls-2026-08-01` beta header on the
+// way to Azure AI Foundry, which answered 400 for the `thinking.block_binding` managed effort sends.
+// v1.109.0 forwards it on native Messages.
+var azureAIThinkingBindingFloor = proxyversion.Floor{1, 109, 0}
+
+// deniesPromptCache: a deployment LiteLLM reports as billing no prompt cache cannot honor Pi's cache
+// markers. Only an explicit denial counts; an absent flag says nothing.
+func deniesPromptCache(entries []types.ModelInfoEntry) bool {
+	return slices.ContainsFunc(entries, func(entry types.ModelInfoEntry) bool {
+		return entry.ModelInfo != nil && isFalsePtr(entry.ModelInfo.SupportsPromptCaching)
+	})
+}
+
+func isFalsePtr(value *bool) bool { return value != nil && !*value }
+
+// reasoningAwaitsProxyVersion: below the floor a think-by-default backend keeps thinking however the off
+// level is sent. `thinking_always_on` needs no version, since no release can disable that thinking.
+func reasoningAwaitsProxyVersion(entry types.ModelInfoEntry) bool {
+	return entry.ModelInfo != nil && entry.ModelInfo.ThinkingOnByDefault != nil && *entry.ModelInfo.ThinkingOnByDefault
+}
+
+// publishesVersionGatedBehavior: whether a group that will be published has its transport or its off
+// thinking level decided by the proxy version. Mapping without collectors leaves no diagnostic behind,
+// and whether a group is published does not depend on the version.
+func publishesVersionGatedBehavior(group []types.ModelInfoEntry, publicCatalog catalog.PublicCatalog, allowMessages bool) bool {
+	if slices.ContainsFunc(group, transportAwaitsProxyVersion) || slices.ContainsFunc(group, reasoningAwaitsProxyVersion) {
 		return mapFromModelInfoGroup(group, publicCatalog, nil) != nil
 	}
 	// Messages awaits the version only where a proxy at the floor would get it: an endpoint list or a

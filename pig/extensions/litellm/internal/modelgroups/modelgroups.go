@@ -15,6 +15,7 @@ import (
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/backend"
+	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/proxyversion"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/thinking"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )
@@ -427,10 +428,21 @@ func stringPtr(value string) *string { return &value }
 // reportedLevel: LiteLLM reads a declared `reasoning_effort_levels` list whole, ahead of the
 // per-level flags, because flags cannot state a set such as low/high/max: medium has no opt-out. A
 // declared list therefore answers every level for its deployment. Nil is absent.
-func reportedLevel(entry types.ModelInfoEntry, level ai.ModelThinkingLevel) *bool {
+func reportedLevel(entry types.ModelInfoEntry, level ai.ModelThinkingLevel, proxyVersion *proxyversion.Version) *bool {
 	info := entry.ModelInfo
 	if info == nil {
 		return nil
+	}
+	// A backend that always thinks cannot honor Pi's off level, and one that thinks by default needs a
+	// proxy that forwards the disable. Both deny the level whatever carrier the route accepts, so they
+	// are read ahead of the declared list.
+	if level == ai.ThinkingOff {
+		if isTrue(info.ThinkingAlwaysOn) {
+			return boolPtr(false)
+		}
+		if isTrue(info.ThinkingOnByDefault) && !proxyversion.AtLeast(proxyVersion, thinkingDisableFloor) {
+			return boolPtr(false)
+		}
 	}
 	if info.ReasoningEffortLevels != nil {
 		for _, effort := range info.ReasoningEffortLevels {
@@ -442,6 +454,10 @@ func reportedLevel(entry types.ModelInfoEntry, level ai.ModelThinkingLevel) *boo
 	}
 	return levelFlag(info, level)
 }
+
+// thinkingDisableFloor: until LiteLLM 1.110.0, `reasoning_effort: "none"` sent nothing to a backend whose
+// thinking is on by default; 1.110.0 translates it to `thinking: {"type": "disabled"}`.
+var thinkingDisableFloor = proxyversion.Floor{1, 110, 0}
 
 func isTrue(value *bool) bool  { return value != nil && *value }
 func isFalse(value *bool) bool { return value != nil && !*value }
@@ -461,6 +477,7 @@ func reasoningLevelMap(
 	entries []types.ModelInfoEntry,
 	catalogEfforts [][]string,
 	catalogMaps []ai.ThinkingLevelMap,
+	proxyVersion *proxyversion.Version,
 ) ai.ThinkingLevelMap {
 	var publicSets []map[ai.ModelThinkingLevel]bool
 	for _, levels := range catalogEfforts {
@@ -506,7 +523,7 @@ func reasoningLevelMap(
 		allTrue := len(entries) > 0
 		anyFalse := false
 		for _, entry := range entries {
-			reported := reportedLevel(entry, level)
+			reported := reportedLevel(entry, level, proxyVersion)
 			anyFalse = anyFalse || isFalse(reported)
 			allTrue = allTrue && isTrue(reported)
 		}
@@ -519,7 +536,7 @@ func reasoningLevelMap(
 	for _, level := range []ai.ModelThinkingLevel{ai.ThinkingXHigh, ai.ThinkingMax} {
 		every := true
 		for _, entry := range entries {
-			every = every && isTrue(reportedLevel(entry, level))
+			every = every && isTrue(reportedLevel(entry, level, proxyVersion))
 		}
 		if !every {
 			out[level] = nil
@@ -1300,7 +1317,7 @@ func infoOf(entry types.ModelInfoEntry) *types.ModelInfoDetails {
 
 // ReduceModelGroup reduces every deployment behind one public route into a single model, or nil when
 // the group is empty or contains a non-chat deployment.
-func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogResolver) *ReducedModelGroup {
+func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogResolver, proxyVersion *proxyversion.Version) *ReducedModelGroup {
 	canonical := canonicalModelInfoDeployments(entries)
 	candidates, candidateModes, deployments := canonical.candidates, canonical.candidateModes, canonical.routable
 	if len(candidates) == 0 {
@@ -1558,7 +1575,7 @@ func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogReso
 			publicEfforts[i], authorityMaps[i] = authority.EffortLevels, authority.ThinkingLevelMap
 		}
 	}
-	evidenceLevelMap := reasoningLevelMap(deployments, publicEfforts, []ai.ThinkingLevelMap{thinking.Intersect(authorityMaps)})
+	evidenceLevelMap := reasoningLevelMap(deployments, publicEfforts, []ai.ThinkingLevelMap{thinking.Intersect(authorityMaps)}, proxyVersion)
 	var thinkingLevelMap ai.ThinkingLevelMap
 	if reasoning && acceptsResponsesReasoningControl {
 		thinkingLevelMap = evidenceLevelMap
@@ -1576,7 +1593,7 @@ func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogReso
 		for _, level := range extendedLevels {
 			anyFalse, anyDefined, allTrue := false, false, true
 			for _, entry := range deployments {
-				reported := reportedLevel(entry, level)
+				reported := reportedLevel(entry, level, proxyVersion)
 				anyFalse = anyFalse || isFalse(reported)
 				anyDefined = anyDefined || reported != nil
 				allTrue = allTrue && isTrue(reported)
@@ -1617,7 +1634,7 @@ func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogReso
 		isFalse(semanticReasoningPolicy.Compat.SupportsReasoningEffort) && !hasEvidenceLevels
 	explicitOffDenial := false
 	for _, entry := range deployments {
-		explicitOffDenial = explicitOffDenial || isFalse(reportedLevel(entry, ai.ThinkingOff))
+		explicitOffDenial = explicitOffDenial || isFalse(reportedLevel(entry, ai.ThinkingOff, proxyVersion))
 	}
 	reasoningPolicy := semanticReasoningPolicy
 	if semanticMap != nil {

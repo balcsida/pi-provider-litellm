@@ -72,16 +72,16 @@ func TestUpstreamReductionRegressions(t *testing.T) {
 		other := row(idMode("other", "chat"))
 		conflicting := row(idMode("chat", "chat"), info(func(i *types.ModelInfoDetails) { i.MaxInputTokens = f(8_000) }))
 
-		ReduceModelGroup([]types.ModelInfoEntry{chat}, record)
+		ReduceModelGroup([]types.ModelInfoEntry{chat}, record, nil)
 		eq(t, seen, []types.ModelInfoEntry{chat})
 
 		seen = nil
-		ReduceModelGroup([]types.ModelInfoEntry{chat, chat}, record)
+		ReduceModelGroup([]types.ModelInfoEntry{chat, chat}, record, nil)
 		eq(t, seen, []types.ModelInfoEntry{chat})
 
 		// An incompatible sibling withholds the route before catalog resolution.
 		seen = nil
-		if ReduceModelGroup([]types.ModelInfoEntry{chat, embedding}, record) != nil {
+		if ReduceModelGroup([]types.ModelInfoEntry{chat, embedding}, record, nil) != nil {
 			t.Fatal("expected nil")
 		}
 		if len(seen) != 0 {
@@ -89,11 +89,11 @@ func TestUpstreamReductionRegressions(t *testing.T) {
 		}
 
 		seen = nil
-		ReduceModelGroup([]types.ModelInfoEntry{chat, other}, record)
+		ReduceModelGroup([]types.ModelInfoEntry{chat, other}, record, nil)
 		eq(t, seen, []types.ModelInfoEntry{chat, other})
 
 		seen = nil
-		ReduceModelGroup([]types.ModelInfoEntry{chat, conflicting}, record)
+		ReduceModelGroup([]types.ModelInfoEntry{chat, conflicting}, record, nil)
 		if len(seen) != 2 {
 			t.Fatalf("seen %d", len(seen))
 		}
@@ -106,8 +106,8 @@ func TestUpstreamReductionRegressions(t *testing.T) {
 			i.MaxInputTokens, i.MaxOutputTokens = f(1), f(1)
 		}), backendModel("internal/embedding"))
 
-		if ReduceModelGroup([]types.ModelInfoEntry{responses, unsupported}, resolveCatalog) != nil ||
-			ReduceModelGroup([]types.ModelInfoEntry{chat, unsupported}, resolveCatalog) != nil {
+		if ReduceModelGroup([]types.ModelInfoEntry{responses, unsupported}, resolveCatalog, nil) != nil ||
+			ReduceModelGroup([]types.ModelInfoEntry{chat, unsupported}, resolveCatalog, nil) != nil {
 			t.Fatal("expected nil")
 		}
 		if !HasMixedIncompatibleDeploymentModes([]types.ModelInfoEntry{chat, unsupported}) {
