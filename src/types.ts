@@ -107,6 +107,9 @@ export interface ModelInfoEntry {
     mode?: string | null;
     base_model?: string;
     litellm_provider?: string;
+    // The provider whose cost-map rows price this deployment (LiteLLM 1.109.0+).
+    // Operator-declared, and LiteLLM itself falls back to `custom_llm_provider`.
+    pricing_provider?: string;
     supported_endpoints?: string[] | null;
     supported_openai_params?: string[];
     input_cost_per_token?: number;
@@ -125,6 +128,11 @@ export interface ModelInfoEntry {
     supports_high_reasoning_effort?: boolean;
     supports_xhigh_reasoning_effort?: boolean;
     supports_max_reasoning_effort?: boolean;
+    // Thinking this backend cannot turn off at all, whatever carrier the route accepts.
+    thinking_always_on?: boolean;
+    // Thinking left on unless a request disables it explicitly (Claude 5 rows).
+    thinking_on_by_default?: boolean;
+    supports_prompt_caching?: boolean;
     supports_vision?: boolean;
   };
 }

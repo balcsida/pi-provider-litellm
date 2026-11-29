@@ -56,6 +56,12 @@
   `model_info.base_model` or public-route prefix still withholds identity, bar the `accounts` model-path segment; never
   reinterpret those as a namespace. Reduce every deployment before choosing
   transport, capabilities, limits, prices, or catalog authority; never shallow-merge duplicate route rows.
+- `model_info.pricing_provider` (LiteLLM v1.109.0+) is the operator naming the catalog whose rows price a deployment,
+  so `resolveCatalogProvider` returns it ahead of every inference, including the conflicts that otherwise withhold an
+  identity (a deployment id equal to another provider's catalog key, such as `baseten/zai-org/GLM-5.2` routed through
+  `custom_llm_provider: openai`). LiteLLM itself falls back to `custom_llm_provider` when it is unset. It is a pricing
+  statement, not routing evidence, so `routesOnlyThrough` must keep ignoring it and the strict-tool, Messages and
+  prompt-cache gates never see it. The Go port mirrors it.
 - Keep catalog lookup provider-aware. Unqualified or conflicting identities must not scan every Pi provider catalog.
 - `supported_endpoints` pins transport except for `azure_ai` deployments on a proxy older than LiteLLM v1.103.0 or of
   unknown version. Those releases bridge them to Chat Completions regardless of that cost-map list, so they take
@@ -65,15 +71,15 @@
   for a deployment LiteLLM reports as `anthropic` through `base_model`) takes native Messages only when
   `litellm_params.model` contains `claude` (LiteLLM picks its native config by that name alone) and the proxy reports
   v1.80.12 or later (`AZURE_AI_MESSAGES_FLOOR`; v1.80.10 and v1.80.11 send `api-key` where Azure wants `x-api-key`,
-  earlier releases bridge to Chat). `publishesVersionGatedTransport` probes for it only when the group would be
+  earlier releases bridge to Chat). `publishesVersionGatedBehavior` probes for it only when the group would be
   published on Messages at that floor.
-- When the version was asked for and could not be read, `reportUnreadProxyVersion` names the routes that stay on Chat
-  Completions, once per route and process like the other route diagnostics. A readable version below a floor is not
-  reported. Collect the routes where the probe is decided, so the warning and the probe cannot disagree.
+- When the version was asked for and could not be read, `reportUnreadProxyVersion` names the routes that keep the
+  conservative fallback, once per route and process like the other route diagnostics. A readable version below a floor
+  is not reported. Collect the routes where the probe is decided, so the warning and the probe cannot disagree.
 - `toLiteLLMApi` (`protocols.ProxyAPI` in Go) maps a model's API to the protocol the proxy serves: the three LiteLLM APIs, plus Pi's `azure-openai-responses` as `openai-responses`. The stored-model restore, `filterModels` and the stream guard all go through it, so an Azure catalog API never selects Azure URLs or auth against the proxy; any other API stays rejected. The startup seed reader (`src/models-store.ts`, `models_store.go`) stays strict: a store holding such an entry is discovered again instead of seeded.
 - Version-gated workarounds read the proxy version through `src/proxy-version.ts`. An unknown version satisfies no
   floor, so every gate fails toward the workaround, and a pre-release orders before the release it names. Probe only
-  when a published deployment's outcome depends on the version (`publishesVersionGatedTransport`), at most once per
+  when a published deployment's outcome depends on the version (`publishesVersionGatedBehavior`), at most once per
   discovery: the probe draws an error reply, so an unconditional one would add a failed request to every operator's
   logs. A listed deployment is not yet a published one: a withheld group publishes nothing, and a wildcard route
   publishes nothing until `/v1/models` expands it, so its probe waits for the expansion. `scripts/probe-proxy.ts`
@@ -204,6 +210,14 @@
 - A declared `reasoning_effort_levels` list answers every level for its deployment, ahead of the per-level flags.
 - Catalog level maps are tristate, not complete lists: an omitted standard level keeps Pi's default.
 - Null/absent flags have no opinion; explicit denials win and extended effort levels need explicit support. A router flag is the more specific evidence, so an explicit `true` grants a level over a catalog map that denies it.
+- `thinking_always_on` denies Pi's `off` level outright, and `thinking_on_by_default` denies it below LiteLLM v1.110.0
+  (`THINKING_DISABLE_FLOOR`), which is the release that turns `reasoning_effort: "none"` into
+  `thinking: {"type": "disabled"}`; earlier releases sent nothing, so the backend kept thinking and billing it. Both
+  are read in `reportedLevel` ahead of the declared `reasoning_effort_levels` list, because an accepted `none` still
+  does not stop the thinking, so they reach the Chat, Responses and native Messages level maps alike. Pi's Anthropic
+  catalog already denies `off` for always-on Claude, but its Bedrock and other hosted catalogs do not, which is where
+  this evidence lands. A think-by-default route makes `publishesVersionGatedBehavior` probe on its own, with no
+  transport gate. The Go port mirrors both.
 - Close thinking levels against the protocol and accepted carrier actually used after wildcard expansion. Responses compatibility contains only Responses fields.
 - GPT-5.5 and later reject `reasoning_effort` with function tools on Chat Completions. Discovery sets `litellmPolicy.dropToolReasoning` for Chat routes when any deployment's backend id (never the route name) is GPT-5.5+, and wildcard combinators take any parent's flag: dropping reasoning only degrades a request, keeping it fails one. The request hook uses the route name only for a model without `litellmBackendFamily` evidence. It sends the model's declared `thinkingLevelMap.off` effort, and without one omits the field, except under `explicitToolReasoningOff` (GPT-6+ backend evidence, or the route name without evidence), which sends `none` because GPT-6 falls back to its default effort when the field is omitted. `off: null` from `NO_TRANSMISSIBLE_LEVELS` means no carrier evidence, not a model that cannot turn reasoning off.
 
@@ -211,9 +225,12 @@
 
 - Provider-specific request compatibility belongs in discovered model `compat` metadata, not broad runtime mutation.
 - `promptCache: { short: 300, long: 3600 }` (Pi's built-in Anthropic values) needs unanimous Claude backend evidence plus Messages, or Chat with `cacheControlFormat: "anthropic"`. Never Responses, route text, or the `/v1/models` fallback; wildcard children inherit it; the Go port mirrors it.
+- Any deployment whose `supports_prompt_caching` is explicitly `false` withholds every `promptCache` block
+  (`deniesPromptCache`), whatever its family documents: a relay can host a Claude or GPT generation that bills no
+  cache (`kyma/claude-fable-5`). An absent flag is not a denial. The Go port mirrors it.
 - `promptCache: { short: 1800 }` (OpenAI's and Azure's documented 30-minute default minimum for GPT-5.6 and later) needs every deployment's backend id, never the route name, to be OpenAI-family GPT-5.6+, routed (`routesOnlyThrough`) only through `openai`, `azure` or `azure_ai`, on Responses only. Relays such as OpenRouter or Copilot document no lifetime of their own. No `long`: the 12-hour lifetime needs `prompt_cache_options.ttl`, which Pi's long retention does not send. Same inheritance and Go mirror as the Claude rule.
 - Native Messages requires unanimous compatible Claude deployment evidence; evidence-free fallback and health discovery never select it. Keep Messages compatibility separate from Chat and Responses fields.
-- Native Messages routes declare `supportsMidConvoEffort: false` unless every deployment routes only through Anthropic (`routesOnlyThrough`, as for strict tools): managed effort sends `thinking.block_binding` with its betas, and hosted Claude endpoints (Azure among them) reject it. `closeSerializerPolicy` keeps that field so the offline cache does not drop the denial; the Go port mirrors both.
+- Native Messages routes declare `supportsMidConvoEffort: false` unless every deployment routes only through Anthropic (`routesOnlyThrough`, as for strict tools), or through `azure_ai` on a proxy reporting LiteLLM v1.109.0 or later (`AZURE_AI_THINKING_BINDING_FLOOR`), the release that stopped dropping the `thinking-binding-controls-2026-08-01` beta header on the way to Foundry: managed effort sends `thinking.block_binding` with its betas, and a hosted Claude endpoint rejects it without that header. Those groups already probe for the Messages floor, so the gate adds no request. No release is evidence for Bedrock or Vertex, which stay denied. `closeSerializerPolicy` keeps that field so the offline cache does not drop the denial; the Go port mirrors both.
 - Strict tools require every deployment's declared routing (`custom_llm_provider` and the `litellm_params.model` prefix) to name Anthropic. `model_info.litellm_provider` is a cost-map lookup of `base_model`, not routing, and `supports_response_schema` / `supports_native_structured_output` describe JSON output, not tool definitions; neither is strict-tool evidence.
 - Chat Completions `strict` tool schemas: since Pi 0.87 the `openai-completions` default for unknown endpoints is
   `supportsStrictMode: false`, so LiteLLM Chat routes send no `strict` field. Pi only ever sent `strict: true` for tools

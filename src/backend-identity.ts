@@ -1,11 +1,11 @@
-export const LITELLM_DISCOVERY_VERSION = 16 as const;
+export const LITELLM_DISCOVERY_VERSION = 17 as const;
 
 export type BackendFamily = "claude" | "deepseek" | "gemini" | "kimi" | "openai";
 
 export interface BackendIdentityRow {
   model_name?: string;
   litellm_params?: { model?: string; custom_llm_provider?: string };
-  model_info?: { base_model?: string; litellm_provider?: string };
+  model_info?: { base_model?: string; litellm_provider?: string; pricing_provider?: string };
 }
 
 export interface BackendIdentity {
@@ -122,6 +122,12 @@ export function resolveCatalogProvider(
   row: BackendIdentityRow,
   identity = resolveBackendIdentity(row),
 ): string | undefined {
+  // `model_info.pricing_provider` (LiteLLM 1.109.0+) is the operator naming the catalog that
+  // prices this deployment, which is what this lookup asks. It outranks every inference below,
+  // including the conflicts that otherwise withhold an identity. It is a pricing statement, not
+  // routing evidence, so `routesOnlyThrough` must keep ignoring it.
+  const priced = wireString(row.model_info?.pricing_provider)?.trim().toLowerCase();
+  if (priced) return priced;
   if (identity?.provider && !GENERIC_CATALOG_PROVIDERS.has(identity.provider)) return identity.provider;
   const reported = wireString(row.model_info?.litellm_provider)?.toLowerCase();
   const custom = wireString(row.litellm_params?.custom_llm_provider)?.toLowerCase();

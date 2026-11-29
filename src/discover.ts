@@ -25,6 +25,7 @@ import {
   reduceModelGroup,
   type SemanticFamily,
   type SemanticModel,
+  wireBoolean,
   wireString,
 } from "./model-groups.js";
 import { type ProxyVersion, type ProxyVersionFloor, probeProxyVersion, proxyVersionAtLeast } from "./proxy-version.js";
@@ -416,6 +417,24 @@ function messagesCompatOf(model: Model<Api>): MessagesBackendCompat | undefined 
 
 const ANTHROPIC_ROUTES: ReadonlySet<string> = new Set(["anthropic"]);
 
+// LiteLLM dropped the `thinking-binding-controls-2026-08-01` beta header on the way to Azure AI
+// Foundry, so Foundry answered 400 for the `thinking.block_binding` that managed effort sends.
+// v1.109.0 forwards it (and the client's `anthropic-version`) on native Messages.
+const AZURE_AI_THINKING_BINDING_FLOOR: ProxyVersionFloor = [1, 109, 0];
+
+// A deployment LiteLLM reports as billing no prompt cache cannot honor Pi's cache markers, whatever
+// its backend family documents. Only an explicit denial counts; an absent flag says nothing.
+function deniesPromptCache(entries: readonly ModelInfoEntry[]): boolean {
+  return entries.some((entry) => wireBoolean(entry.model_info?.supports_prompt_caching) === false);
+}
+
+// Whether the proxy version decides this deployment's off thinking level: below the floor a
+// think-by-default backend keeps thinking however the level is sent. `thinking_always_on` needs
+// no version, since no release can disable that thinking.
+function reasoningAwaitsProxyVersion(entry: ModelInfoEntry): boolean {
+  return wireBoolean(entry.model_info?.thinking_on_by_default) === true;
+}
+
 function messagesStrictToolEvidence(entry: ModelInfoEntry, model: Model<Api>): boolean | undefined {
   // The Anthropic catalog describes the Anthropic API, so only deployments whose
   // declared routing names Anthropic keep its grant. A hosted route (Bedrock,
@@ -726,16 +745,16 @@ function reportAmbiguousCatalogAuthority(report: Report, routes: readonly string
 
 const reportedUnreadVersionRoutes = new Set<string>();
 
-// The version decides these routes' transport, and nothing else tells an operator
-// why they stay on the workaround when the proxy does not say which release it is.
+// The version decides these routes' transport or off thinking level, and nothing else tells an
+// operator why they stay on the workaround when the proxy does not say which release it is.
 function reportUnreadProxyVersion(report: Report, routes: readonly string[]): void {
   reportBoundedRoutes(
     report,
     reportedUnreadVersionRoutes,
     routes,
     (count) =>
-      `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} azure_ai ` +
-      "route(s) whose transport depends on it stay on Chat Completions",
+      `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} ` +
+      "route(s) whose transport or off thinking level depends on it keep the conservative fallback",
   );
 }
 
@@ -766,30 +785,34 @@ function mapFromModelInfoGroup(
     modelOverrides?: DiscoveryOptions["modelOverrides"];
   } = {},
 ): DiscoveredModel | undefined {
-  const reduced = reduceModelGroup(entries, (entry) => {
-    const resolved = resolveModelInfoCatalog(entry, publicCatalog);
-    const limitOverrides =
-      resolved?.piProvider && resolved.catalogModelId
-        ? options.modelOverrides?.[resolved.piProvider]?.[resolved.catalogModelId]
-        : undefined;
-    const catalog = limitOverrides ? { ...resolved, limitOverrides } : resolved;
-    const family = deploymentFamily(entry);
-    const generations = [entry.litellm_params?.model, entry.model_info?.base_model]
-      .map((id) => wireString(id)?.trim())
-      .filter((id): id is string => Boolean(id))
-      .map(semanticModel)
-      .filter((model): model is SemanticModel => model !== undefined);
-    const model = new Set(generations).size === 1 && family !== "conflicting" ? generations[0] : undefined;
-    return {
-      ...catalog,
-      ...(options.allowMessages === false ||
-      (messagesAwaitProxyVersion(entry) && !proxyVersionAtLeast(options.proxyVersion, AZURE_AI_MESSAGES_FLOOR))
-        ? { messagesCompat: undefined, messagesStrictTools: undefined }
-        : {}),
-      ...(family ? { semanticFamily: family } : {}),
-      ...(model ? { semanticModel: model } : {}),
-    };
-  });
+  const reduced = reduceModelGroup(
+    entries,
+    (entry) => {
+      const resolved = resolveModelInfoCatalog(entry, publicCatalog);
+      const limitOverrides =
+        resolved?.piProvider && resolved.catalogModelId
+          ? options.modelOverrides?.[resolved.piProvider]?.[resolved.catalogModelId]
+          : undefined;
+      const catalog = limitOverrides ? { ...resolved, limitOverrides } : resolved;
+      const family = deploymentFamily(entry);
+      const generations = [entry.litellm_params?.model, entry.model_info?.base_model]
+        .map((id) => wireString(id)?.trim())
+        .filter((id): id is string => Boolean(id))
+        .map(semanticModel)
+        .filter((model): model is SemanticModel => model !== undefined);
+      const model = new Set(generations).size === 1 && family !== "conflicting" ? generations[0] : undefined;
+      return {
+        ...catalog,
+        ...(options.allowMessages === false ||
+        (messagesAwaitProxyVersion(entry) && !proxyVersionAtLeast(options.proxyVersion, AZURE_AI_MESSAGES_FLOOR))
+          ? { messagesCompat: undefined, messagesStrictTools: undefined }
+          : {}),
+        ...(family ? { semanticFamily: family } : {}),
+        ...(model ? { semanticModel: model } : {}),
+      };
+    },
+    options.proxyVersion,
+  );
   if (!reduced) return undefined;
   if (reduced.contextWindowDefaulted) options.defaultedContextRoutes?.add(reduced.id);
   if (reduced.catalogAuthorityAmbiguous) options.ambiguousRoutes?.push(reduced.id);
@@ -822,9 +845,15 @@ function mapFromModelInfoGroup(
       ? {
           ...reduced.messagesCompat,
           ...(reduced.messagesStrictTools !== undefined ? { supportsStrictTools: reduced.messagesStrictTools } : {}),
-          // Managed effort adds thinking.block_binding, which hosted Claude endpoints (Azure among them) reject.
-          // LiteLLM reports no per-route support, so only a group routed solely through Anthropic may keep it.
-          ...(entries.every((entry) => routesOnlyThrough(entry, ANTHROPIC_ROUTES))
+          // Managed effort adds thinking.block_binding, which hosted Claude endpoints reject unless the proxy
+          // forwards its beta header. LiteLLM reports no per-route support, so a group keeps it only where every
+          // deployment routes solely through Anthropic, or through azure_ai on a proxy that forwards the beta.
+          ...(entries.every(
+            (entry) =>
+              routesOnlyThrough(entry, ANTHROPIC_ROUTES) ||
+              (routesThroughAzureAi(entry) &&
+                proxyVersionAtLeast(options.proxyVersion, AZURE_AI_THINKING_BINDING_FLOOR)),
+          )
             ? {}
             : { supportsMidConvoEffort: false }),
         }
@@ -892,7 +921,7 @@ function mapFromModelInfoGroup(
       ? { litellmResponsesReasoningControl: true as const }
       : {}),
     ...(families.size === 1 && family ? { litellmBackendFamily: family } : {}),
-    ...(families.size === 1 && family === "claude" && relaysAnthropicCacheMarkers
+    ...(families.size === 1 && family === "claude" && relaysAnthropicCacheMarkers && !deniesPromptCache(entries)
       ? { promptCache: { ...CLAUDE_PROMPT_CACHE } }
       : {}),
     ...(api === "openai-responses" &&
@@ -901,7 +930,8 @@ function mapFromModelInfoGroup(
         identity?.family === "openai" &&
         isGpt56OrNewerModel(identity.modelId) &&
         routesOnlyThrough(entries[index]!, OPENAI_PROMPT_CACHE_ROUTES),
-    )
+    ) &&
+    !deniesPromptCache(entries)
       ? { promptCache: { ...OPENAI_PROMPT_CACHE } }
       : {}),
     ...(modelPolicy ? { litellmPolicy: modelPolicy } : {}),
@@ -912,15 +942,17 @@ function mapFromModelInfoGroup(
 // An evidence-free fallback entry has no deployment or adapter evidence. Its route name
 // authorizes nothing; the Pi catalog entry for its id supplies its protocol and presentation
 // metadata, while an unknown id stays on Chat Completions until /model/info can be read.
-// Whether a group that will be published has its transport decided by the proxy
-// version. Mapping without collectors leaves no diagnostic behind, and whether a
-// group is published does not depend on the version.
-function publishesVersionGatedTransport(
+// Whether a group that will be published has its transport or its off thinking level decided by
+// the proxy version. Mapping without collectors leaves no diagnostic behind, and whether a group
+// is published does not depend on the version.
+function publishesVersionGatedBehavior(
   group: readonly ModelInfoEntry[],
   publicCatalog: PublicCatalog | undefined,
   allowMessages = true,
 ): boolean {
-  if (group.some(transportAwaitsProxyVersion)) return mapFromModelInfoGroup(group, publicCatalog) !== undefined;
+  if (group.some(transportAwaitsProxyVersion) || group.some(reasoningAwaitsProxyVersion)) {
+    return mapFromModelInfoGroup(group, publicCatalog) !== undefined;
+  }
   // Messages awaits the version only where a proxy at the floor would get it: an
   // endpoint list or a sibling deployment can keep the group on Chat regardless.
   return (
@@ -1025,7 +1057,7 @@ async function discoverFromHealth(
   const versionGatedRoutes = [...groups]
     .filter(([, group]) =>
       // Health discovery never selects Messages, so only Responses can await the version.
-      publishesVersionGatedTransport(
+      publishesVersionGatedBehavior(
         group.map(({ entry }) => entry),
         publicCatalog,
         false,
@@ -1325,7 +1357,7 @@ export async function discoverModels(
       return probeProxyVersion(base, apiKey, options);
     };
     const versionGatedRoutes = [...groups]
-      .filter(([route, group]) => !route.includes("*") && publishesVersionGatedTransport(group, publicCatalog))
+      .filter(([route, group]) => !route.includes("*") && publishesVersionGatedBehavior(group, publicCatalog))
       .map(([route]) => route);
     let proxyVersion = versionGatedRoutes.length > 0 ? await readProxyVersion() : undefined;
     const ambiguousRoutes: string[] = [];
@@ -1393,7 +1425,7 @@ export async function discoverModels(
           const id = wireString(entry.id);
           if (!id || id.includes("*")) return [];
           const parents = selectedWildcardRows(id, wildcardRows, publishedWildcardIds);
-          return parents !== undefined && publishesVersionGatedTransport(parents, publicCatalog) ? [id] : [];
+          return parents !== undefined && publishesVersionGatedBehavior(parents, publicCatalog) ? [id] : [];
         });
         versionGatedRoutes.push(...versionGatedExpansions);
         if (!proxyVersionRead && versionGatedExpansions.length > 0) {
