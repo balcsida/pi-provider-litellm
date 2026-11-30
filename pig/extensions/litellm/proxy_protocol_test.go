@@ -204,6 +204,19 @@ func TestAzureResponsesAPIOnALiteLLMModel(t *testing.T) {
 	})
 }
 
+// managedEffort returns the effort of the last mid-conversation output_config marker in a managed-effort
+// request body, which is the level actually in force for the turn (PiG divergence D130).
+func managedEffort(body map[string]any) any {
+	messages, _ := body["messages"].([]any)
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, _ := messages[i].(map[string]any)
+		if marker, ok := message["output_config"].(map[string]any); ok {
+			return marker["effort"]
+		}
+	}
+	return nil
+}
+
 func TestManagedEffortFollowsClaudeRouting(t *testing.T) {
 	// LiteLLM reports the cost-map provider of base_model, so the hosted deployment still reads as `anthropic`.
 	direct := `{"model_name":"team-claude","litellm_params":{"model":"anthropic/claude-opus-5-5","custom_llm_provider":"anthropic"},` +
@@ -260,8 +273,16 @@ func TestManagedEffortFollowsClaudeRouting(t *testing.T) {
 			thinking, _ := requests[0].body["thinking"].(map[string]any)
 			outputConfig, _ := requests[0].body["output_config"].(map[string]any)
 			_, binding := thinking["block_binding"]
-			if thinking["type"] != "adaptive" || outputConfig["effort"] != "high" || binding != tc.wantBinding {
-				t.Fatalf("thinking = %v output_config = %v", thinking, outputConfig)
+			// PiG 0.9.0 (divergence D130) sends each managed-effort field only with its own beta: the selected
+			// level rides in a trailing mid-conversation output_config marker under
+			// mid-conversation-output-config-2026-07-01, and the top-level output_config keeps the baseline.
+			// Read the effective effort where the opt-in puts it, or the assertion reads the floor instead.
+			effort := outputConfig["effort"]
+			if tc.optIn {
+				effort = managedEffort(requests[0].body)
+			}
+			if thinking["type"] != "adaptive" || effort != "high" || binding != tc.wantBinding {
+				t.Fatalf("thinking = %v output_config = %v effort = %v", thinking, outputConfig, effort)
 			}
 			for _, beta := range bindingBetas {
 				if got := strings.Contains(requests[0].header.Get("anthropic-beta"), beta); got != tc.wantBinding {

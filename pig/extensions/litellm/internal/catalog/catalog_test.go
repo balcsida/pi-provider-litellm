@@ -112,8 +112,8 @@ func withoutAzureCatalog(t *testing.T) {
 
 func TestLoadPublicCatalog_FallsBackToOpenAIWhenAzureDoesNotKnowModel(t *testing.T) {
 	withoutAzureCatalog(t)
-	r := mustLookup(t, loadFresh(t, map[string]any{}), "azure", "gpt-4")
-	if r.Source != "pi-vendor" || r.Provider != "openai" || *r.Limits.Context != 8192 {
+	r := mustLookup(t, loadFresh(t, map[string]any{}), "azure", "gpt-4o")
+	if r.Source != "pi-vendor" || r.Provider != "openai" || *r.Limits.Context != 128000 {
 		t.Fatalf("record = %+v limits %+v", r, r.Limits)
 	}
 }
