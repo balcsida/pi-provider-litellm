@@ -4,6 +4,7 @@ package modelgroups
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
 	"os"
 	"reflect"
@@ -1639,9 +1640,19 @@ func ReduceModelGroup(entries []types.ModelInfoEntry, resolveCatalog CatalogReso
 	for _, entry := range deployments {
 		explicitOffDenial = explicitOffDenial || isFalse(reportedLevel(entry, ai.ThinkingOff, proxyVersion))
 	}
+	// Without the effort carrier, the semantic carrier (`thinking`) sends the disable itself, so no
+	// effort evidence or proxy release decides off; only a backend that always thinks still denies it.
+	alwaysThinks := false
+	for _, entry := range deployments {
+		alwaysThinks = alwaysThinks || (entry.ModelInfo != nil && isTrue(entry.ModelInfo.ThinkingAlwaysOn))
+	}
 	reasoningPolicy := semanticReasoningPolicy
 	if semanticMap != nil {
 		switch {
+		case !acceptsResponsesReasoningControl && alwaysThinks:
+			merged := maps.Clone(semanticMap)
+			merged[ai.ThinkingOff] = nil
+			reasoningPolicy.ThinkingLevelMap = merged
 		case !acceptsResponsesReasoningControl:
 			reasoningPolicy.ThinkingLevelMap = semanticMap
 		case semanticBinary:

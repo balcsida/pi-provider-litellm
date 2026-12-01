@@ -6362,6 +6362,37 @@ describe("discoverModels proxy version gate", () => {
   });
 
   it.each([
+    [{ thinking_always_on: true }, null],
+    // The `thinking` carrier sends the disable itself, so no proxy release decides it.
+    [{ thinking_on_by_default: true }, "off"],
+    [{}, "off"],
+  ])("decides the off level of a thinking-carrier Kimi route reporting %j", async (flags, off) => {
+    const urls = recordUrls({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_name: "kimi-k2.5",
+              litellm_params: { model: "moonshot/kimi-k2.5" },
+              model_info: {
+                mode: "chat",
+                supports_reasoning: true,
+                supported_openai_params: ["thinking"],
+                ...flags,
+              },
+            },
+          ],
+        }),
+      [VERSION_PROBE]: versionReply("1.109.0"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(models[0]?.thinkingLevelMap?.off).toBe(off);
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(0);
+  });
+
+  it.each([
     ["1.106.4", "anthropic-messages"],
     [undefined, "openai-completions"],
   ])(

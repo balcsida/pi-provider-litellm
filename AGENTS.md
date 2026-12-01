@@ -216,7 +216,9 @@
   (`THINKING_DISABLE_FLOOR`), which is the release that turns `reasoning_effort: "none"` into
   `thinking: {"type": "disabled"}`; earlier releases sent nothing, so the backend kept thinking and billing it. Both
   are read in `reportedLevel` ahead of the declared `reasoning_effort_levels` list, because an accepted `none` still
-  does not stop the thinking, so they reach the Chat, Responses and native Messages level maps alike. Pi's Anthropic
+  does not stop the thinking, so they reach the Chat, Responses and native Messages level maps alike. A Chat route on
+  the `thinking` carrier instead of `reasoning_effort` (hosted Kimi) sends the disable itself, so there only
+  `thinking_always_on` denies `off`, whatever the proxy version. Pi's Anthropic
   catalog already denies `off` for always-on Claude, but its Bedrock and other hosted catalogs do not, which is where
   this evidence lands. A think-by-default route makes `publishesVersionGatedBehavior` probe on its own, with no
   transport gate, but only where the published `off` level actually differs across the floor: a sibling that always

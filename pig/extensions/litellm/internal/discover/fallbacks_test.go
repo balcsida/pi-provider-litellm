@@ -2575,6 +2575,28 @@ func TestFallbacks_VersionGateDoesNotAskForTheVersionWhenASiblingDeniesTheOffLev
 	}
 }
 
+func TestFallbacks_VersionGateDecidesTheOffLevelOfAThinkingCarrierKimiRoute(t *testing.T) {
+	for _, tc := range []struct{ flags, want string }{
+		{`,"thinking_always_on":true`, `{"thinkingLevelMap":{"off":null}}`},
+		// The `thinking` carrier sends the disable itself, so no proxy release decides it.
+		{`,"thinking_on_by_default":true`, `{"thinkingLevelMap":{"off":"off"}}`},
+		{``, `{"thinkingLevelMap":{"off":"off"}}`},
+	} {
+		t.Run(tc.flags, func(t *testing.T) {
+			result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+				"/model/info": fbData(`{"model_name":"kimi-k2.5","litellm_params":{"model":"moonshot/kimi-k2.5"},` +
+					`"model_info":{"mode":"chat","supports_reasoning":true,"supported_openai_params":["thinking"]` + tc.flags + `}}`),
+				fbVersionProbe: fbVersionReply("1.109.0"),
+			})
+
+			fbMatch(t, result.Models[0], tc.want)
+			if got := fbCount(proxy.Requests(), fbVersionProbe); got != 0 {
+				t.Errorf("version probes = %d, want 0", got)
+			}
+		})
+	}
+}
+
 func TestFallbacks_DeniesTheOffLevelForABackendWhoseThinkingIsAlwaysOn(t *testing.T) {
 	// An accepted `none` cannot stop thinking the backend always does, and no proxy release can either,
 	// so this needs no version gate.

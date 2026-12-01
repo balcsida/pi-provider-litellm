@@ -1018,11 +1018,16 @@ export function reduceModelGroup(
   const hasEvidenceLevels = Object.values(evidenceLevelMap ?? {}).some((level) => level !== null);
   const semanticBinary = semanticReasoningPolicy.compat?.supportsReasoningEffort === false && !hasEvidenceLevels;
   const explicitOffDenial = deployments.some((entry) => reportedLevel(entry, "off", proxyVersion) === false);
+  // Without the effort carrier, the semantic carrier (`thinking`) sends the disable itself, so no
+  // effort evidence or proxy release decides off; only a backend that always thinks still denies it.
+  const alwaysThinks = deployments.some((entry) => wireBoolean(entry.model_info?.thinking_always_on) === true);
   const reasoningPolicy = semanticMap
     ? {
         ...semanticReasoningPolicy,
         thinkingLevelMap: !acceptsResponsesReasoningControl
-          ? semanticMap
+          ? alwaysThinks
+            ? { ...semanticMap, off: null }
+            : semanticMap
           : semanticBinary
             ? { ...semanticMap, ...deniedLevels(evidenceLevelMap) }
             : {
