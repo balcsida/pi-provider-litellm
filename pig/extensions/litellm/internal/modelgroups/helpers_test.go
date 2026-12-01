@@ -191,7 +191,7 @@ func near(t *testing.T, got, want float64) {
 
 func mustReduce(t *testing.T, entries []types.ModelInfoEntry, resolver CatalogResolver) *ReducedModelGroup {
 	t.Helper()
-	group := ReduceModelGroup(entries, resolver)
+	group := ReduceModelGroup(entries, resolver, nil)
 	if group == nil {
 		t.Fatal("expected a reduced model group, got nil")
 	}

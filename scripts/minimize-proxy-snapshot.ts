@@ -9,6 +9,7 @@ const MODEL_INFO = [
   "blocked",
   "base_model",
   "litellm_provider",
+  "pricing_provider",
   "mode",
   "supported_endpoints",
   "supported_openai_params",
@@ -24,8 +25,15 @@ const MODEL_INFO = [
   "supports_none_reasoning_effort",
   "supports_minimal_reasoning_effort",
   "supports_low_reasoning_effort",
+  // medium and high were missing here while src read them, the same omission AGENTS.md records
+  // for the request-side flag table: a captured snapshot dropped the flags discovery acts on.
+  "supports_medium_reasoning_effort",
+  "supports_high_reasoning_effort",
   "supports_xhigh_reasoning_effort",
   "supports_max_reasoning_effort",
+  "thinking_always_on",
+  "thinking_on_by_default",
+  "supports_prompt_caching",
 ] as const;
 const FORBIDDEN_FIXTURE_FIELDS = new Set(["api_key", "extra_headers", "access_groups", "tenant"]);
 const GROUP_FIELDS = [

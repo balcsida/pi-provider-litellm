@@ -11,6 +11,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
   getAgentDir: () => agentDir,
 }));
 
+import { LITELLM_DISCOVERY_VERSION } from "../src/backend-identity.js";
 import {
   buildCompat,
   discoverModels,
@@ -1220,7 +1221,7 @@ describe("discoverModels via /model/info", () => {
       id: "gpt-production",
       api: "openai-completions",
       litellmBackendFamily: "openai",
-      litellmDiscoveryVersion: 16,
+      litellmDiscoveryVersion: LITELLM_DISCOVERY_VERSION,
     });
   });
 
@@ -1322,6 +1323,61 @@ describe("discoverModels via /model/info", () => {
       xhigh: null,
       max: "max",
     });
+  });
+
+  it("prices a conflicting identity from its declared pricing_provider", async () => {
+    // base_model names Anthropic while the route is declared through Bedrock, so the identity is
+    // withheld and nothing could price it. The operator's pricing_provider settles the catalog, which
+    // is what the earlier unit test on resolveCatalogProvider alone never proved reachable from here.
+    const row = (pricingProvider?: string) => ({
+      model_name: "team-claude",
+      litellm_params: { model: "bedrock/claude-sonnet-5-5", custom_llm_provider: "bedrock" },
+      model_info: {
+        mode: "chat",
+        base_model: "anthropic/claude-sonnet-5-5",
+        ...(pricingProvider ? { pricing_provider: pricingProvider } : {}),
+      },
+    });
+    const discoverRow = async (pricingProvider?: string) => {
+      vi.restoreAllMocks();
+      mockEndpoints({ "/model/info": () => jsonResponse(200, { data: [row(pricingProvider)] }) });
+      return (await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false })).models[0];
+    };
+
+    const priced = await discoverRow("anthropic");
+    const unpriced = await discoverRow();
+
+    expect(priced).toMatchObject({ contextWindow: 1_000_000, cost: { input: 2, output: 10 } });
+    // Without the declaration the conflict still withholds everything, so the window is the default.
+    expect(unpriced?.contextWindow).toBe(128_000);
+    expect(unpriced?.cost).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+  });
+
+  it("denies the off level for a backend whose thinking is always on", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse(200, {
+        data: [
+          {
+            model_name: "custom/always-thinking",
+            litellm_params: { allowed_openai_params: ["reasoning_effort"] },
+            model_info: {
+              mode: "chat",
+              supports_reasoning: true,
+              // An accepted `none` cannot stop thinking the backend always does, and no proxy
+              // release can either, so this needs no version gate.
+              supports_none_reasoning_effort: true,
+              thinking_always_on: true,
+              supports_max_reasoning_effort: true,
+            },
+          },
+        ],
+      }),
+    );
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(result.models[0]?.thinkingLevelMap?.off).toBeNull();
+    expect(result.models[0]?.thinkingLevelMap?.max).toBe("max");
   });
 
   it("maps router medium and high effort flags for a singleton", async () => {
@@ -5604,7 +5660,7 @@ describe("discoverModels wildcard expansion via /v1/models", () => {
           id: "team/claude-sonnet-4-6",
           name: "Claude Sonnet 4.6",
           api: "openai-completions",
-          litellmDiscoveryVersion: 16,
+          litellmDiscoveryVersion: LITELLM_DISCOVERY_VERSION,
           reasoning: false,
           input: ["text"],
           contextWindow: 40_000,
@@ -6196,6 +6252,146 @@ describe("discoverModels proxy version gate", () => {
     });
   });
 
+  // LiteLLM 1.109.0 forwards the thinking-binding-controls beta to Foundry, which Foundry needs for the
+  // thinking.block_binding that managed effort sends; before that it answered 400.
+  it.each([
+    ["1.109.0", undefined],
+    ["1.110.4", undefined],
+    ["1.108.21", false],
+    ["1.109.0-rc.1", false],
+    ["1.106.4", false],
+  ])("decides azure_ai Claude mid-conversation effort on a proxy reporting %s", async (version, denied) => {
+    mockEndpoints({
+      "/model/info": () => jsonResponse(200, { data: [azureAiClaude] }),
+      [VERSION_PROBE]: versionReply(version),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(models[0]?.api).toBe("anthropic-messages");
+    expect((models[0]?.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort).toBe(denied);
+  });
+
+  it("keeps mid-conversation effort denied for a hosted Claude a pricing label calls azure_ai", async () => {
+    // `model_info.litellm_provider` is a cost-map lookup of base_model, not routing. A Bedrock-routed
+    // deployment priced through an Azure row reaches Bedrock, where the binding beta means nothing, so
+    // only declared azure_ai routing may take the 1.109.0 grant.
+    const bedrockPricedAsAzure = {
+      model_name: "claude-opus-5-5",
+      litellm_params: { model: "bedrock/claude-opus-5-5", custom_llm_provider: "bedrock" },
+      model_info: { mode: "chat", litellm_provider: "azure_ai", supports_reasoning: true },
+    };
+    mockEndpoints({
+      "/model/info": () => jsonResponse(200, { data: [bedrockPricedAsAzure] }),
+      [VERSION_PROBE]: versionReply("1.111.1"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    // Asserted unconditionally: a guarded check would pass silently if the route stopped reaching Messages.
+    expect(models[0]?.api).toBe("anthropic-messages");
+    expect((models[0]?.compat as { supportsMidConvoEffort?: boolean })?.supportsMidConvoEffort).toBe(false);
+  });
+
+  // Until 1.110.0 `reasoning_effort: "none"` sent nothing to a think-by-default backend, so it kept
+  // thinking and billing it; the level cannot be offered against a proxy that would drop it.
+  const thinkByDefault = {
+    model_name: "opus-5",
+    litellm_params: {
+      model: "bedrock/claude-opus-5",
+      custom_llm_provider: "bedrock",
+      allowed_openai_params: ["reasoning_effort"],
+    },
+    model_info: {
+      mode: "chat",
+      supports_reasoning: true,
+      supports_none_reasoning_effort: true,
+      thinking_on_by_default: true,
+    },
+  };
+
+  it.each([
+    ["1.110.0", "none"],
+    ["1.111.1", "none"],
+    ["1.109.5", null],
+    ["1.110.0-rc.1", null],
+    [undefined, null],
+  ])("decides the off level of a think-by-default backend on a proxy reporting %s", async (version, off) => {
+    mockEndpoints({
+      "/model/info": () => jsonResponse(200, { data: [thinkByDefault] }),
+      [VERSION_PROBE]: versionReply(version),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(models[0]?.thinkingLevelMap?.off).toBe(off);
+  });
+
+  it("asks for the version for a think-by-default route that needs no transport gate", async () => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [thinkByDefault] }),
+      [VERSION_PROBE]: versionReply("1.110.0"),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(1);
+  });
+
+  it("does not ask for the version when a sibling denies the off level at every version", async () => {
+    // A deployment that always thinks denies off whatever the proxy is, so the group's published off
+    // level cannot depend on the version and the probe would only add a failed request and a warning.
+    const alwaysOn = {
+      model_name: "opus-5",
+      litellm_params: {
+        model: "bedrock/claude-opus-5",
+        custom_llm_provider: "bedrock",
+        allowed_openai_params: ["reasoning_effort"],
+      },
+      model_info: { mode: "chat", supports_reasoning: true, thinking_always_on: true },
+    };
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [thinkByDefault, alwaysOn] }),
+      [VERSION_PROBE]: versionReply("1.110.0"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(0);
+    expect(models[0]?.thinkingLevelMap?.off).toBeNull();
+  });
+
+  it.each([
+    [{ thinking_always_on: true }, null],
+    // The `thinking` carrier sends the disable itself, so no proxy release decides it.
+    [{ thinking_on_by_default: true }, "off"],
+    [{}, "off"],
+  ])("decides the off level of a thinking-carrier Kimi route reporting %j", async (flags, off) => {
+    const urls = recordUrls({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_name: "kimi-k2.5",
+              litellm_params: { model: "moonshot/kimi-k2.5" },
+              model_info: {
+                mode: "chat",
+                supports_reasoning: true,
+                supported_openai_params: ["thinking"],
+                ...flags,
+              },
+            },
+          ],
+        }),
+      [VERSION_PROBE]: versionReply("1.109.0"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(models[0]?.thinkingLevelMap?.off).toBe(off);
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(0);
+  });
+
   it.each([
     ["1.106.4", "anthropic-messages"],
     [undefined, "openai-completions"],
@@ -6290,8 +6486,8 @@ describe("discoverModels proxy version gate", () => {
     await discoverModels("https://litellm.example.com", "sk-test", options);
 
     expect(diagnostics).toEqual([
-      "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 azure_ai route(s) " +
-        `whose transport depends on it stay on Chat Completions: claude-${suffix}, astra-${suffix}`,
+      "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 route(s) " +
+        `whose transport or off thinking level depends on it keep the conservative fallback: claude-${suffix}, astra-${suffix}`,
     ]);
   });
 
@@ -7941,6 +8137,24 @@ describe("prompt cache lifetimes", () => {
     expect(model).toMatchObject({ api: "anthropic-messages", promptCache: { short: 300, long: 3600 } });
   });
 
+  it("declares none when a deployment reports it bills no prompt cache", async () => {
+    // A relay can host a Claude generation without prompt caching (`kyma/claude-fable-5`); the
+    // family's documented lifetimes do not apply to a deployment LiteLLM says has none.
+    const [messages] = await discoverRows([claudeRow("claude", { supports_prompt_caching: false })]);
+    const [chat] = await discoverRows([
+      claudeRow("claude-chat", { supported_endpoints: ["/v1/chat/completions"], supports_prompt_caching: false }),
+    ]);
+
+    expect(messages?.api).toBe("anthropic-messages");
+    expect(messages).not.toHaveProperty("promptCache");
+    expect(chat).not.toHaveProperty("promptCache");
+    // An absent flag is not a denial.
+    expect(await discoverRows([claudeRow("claude")]).then(([m]) => m?.promptCache)).toEqual({
+      short: 300,
+      long: 3600,
+    });
+  });
+
   it("declares lifetimes for a Claude-backed Chat Completions route", async () => {
     const [model] = await discoverRows([claudeRow("claude-chat", { supported_endpoints: ["/v1/chat/completions"] })]);
 
@@ -8028,6 +8242,13 @@ describe("prompt cache lifetimes", () => {
       expect(model).toMatchObject({ api: "openai-responses", promptCache: { short: 1800 } });
       expect(model.promptCache).not.toHaveProperty("long");
     }
+  });
+
+  it("declares none for GPT-5.6 and later that reports it bills no prompt cache", async () => {
+    const [model] = await discoverRows([gptRow("sol", "openai/gpt-6.1-sol", { supports_prompt_caching: false })]);
+
+    expect(model?.api).toBe("openai-responses");
+    expect(model).not.toHaveProperty("promptCache");
   });
 
   it("declares none for GPT-5.6 and later on Chat Completions", async () => {

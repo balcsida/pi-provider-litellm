@@ -150,7 +150,7 @@ func discoverFromModelInfo(
 	}
 	var versionGatedRoutes []string
 	for _, route := range groups.routes {
-		if !strings.Contains(route, "*") && publishesVersionGatedTransport(groups.rows[route], publicCatalog, true) {
+		if !strings.Contains(route, "*") && publishesVersionGatedBehavior(groups.rows[route], publicCatalog, true) {
 			versionGatedRoutes = append(versionGatedRoutes, route)
 		}
 	}
@@ -260,7 +260,7 @@ func discoverFromModelInfo(
 					continue
 				}
 				parents := selectedWildcardRows(entry.ID, wildcardRows, publishedWildcardIDs)
-				if parents != nil && publishesVersionGatedTransport(parents, publicCatalog, true) {
+				if parents != nil && publishesVersionGatedBehavior(parents, publicCatalog, true) {
 					versionGatedRoutes = append(versionGatedRoutes, entry.ID)
 					expansionAwaitsProxyVersion = true
 				}
@@ -490,7 +490,7 @@ func discoverFromHealth(ctx context.Context, base, apiKey string, options Option
 	var versionGatedRoutes []string
 	for _, route := range groups.routes {
 		// Health discovery never selects Messages, so only Responses can await the version.
-		if publishesVersionGatedTransport(entriesOf(groups.rows[route]), publicCatalog, false) {
+		if publishesVersionGatedBehavior(entriesOf(groups.rows[route]), publicCatalog, false) {
 			versionGatedRoutes = append(versionGatedRoutes, route)
 		}
 	}

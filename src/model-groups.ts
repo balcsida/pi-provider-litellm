@@ -1,7 +1,19 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { routesOnlyThrough } from "./backend-identity.js";
+import { type ProxyVersion, type ProxyVersionFloor, proxyVersionAtLeast } from "./proxy-version.js";
 import { intersectThinkingLevelMaps, THINKING_LEVEL_DEFINITIONS } from "./thinking-levels.js";
 import type { DiscoveredModel, ModelInfoEntry } from "./types.js";
+
+// Until LiteLLM 1.110.0, `reasoning_effort: "none"` sent nothing to a backend whose thinking is
+// on by default, so the model kept thinking (and billing it) with no way to stop it through the
+// effort carrier. 1.110.0 translates that level to `thinking: {"type": "disabled"}`.
+const THINKING_DISABLE_FLOOR: ProxyVersionFloor = [1, 110, 0];
+export const THINKING_DISABLE_FLOOR_VERSION: ProxyVersion = {
+  major: THINKING_DISABLE_FLOOR[0],
+  minor: THINKING_DISABLE_FLOOR[1],
+  patch: THINKING_DISABLE_FLOOR[2],
+  prerelease: false,
+};
 
 const BUILTIN_CONTEXT_WINDOW = 128_000;
 
@@ -123,7 +135,7 @@ export function wireString(value: unknown): string | undefined {
 
 // Unreadable capability flags are withheld rather than coerced. In particular,
 // string values such as `"false"` must not become truthy capability evidence.
-function wireBoolean(value: unknown): boolean | undefined {
+export function wireBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
 }
 
@@ -219,7 +231,23 @@ function normalizeEffort(level: string): (typeof EXTENDED_LEVELS)[number] | unde
 // LiteLLM reads a declared `reasoning_effort_levels` list whole, ahead of the
 // per-level flags, because flags cannot state a set such as low/high/max: medium
 // has no opt-out. A declared list therefore answers every level for its deployment.
-function reportedLevel(entry: ModelInfoEntry, level: (typeof EXTENDED_LEVELS)[number]): boolean | undefined {
+function reportedLevel(
+  entry: ModelInfoEntry,
+  level: (typeof EXTENDED_LEVELS)[number],
+  proxyVersion?: ProxyVersion,
+): boolean | undefined {
+  // A backend that always thinks cannot honor Pi's off level, and one that thinks by default needs
+  // a proxy that forwards the disable. Both deny the level whatever carrier the route accepts, so
+  // they are read ahead of the declared list: an accepted `none` still would not stop the thinking.
+  if (level === "off") {
+    if (wireBoolean(entry.model_info?.thinking_always_on) === true) return false;
+    if (
+      wireBoolean(entry.model_info?.thinking_on_by_default) === true &&
+      !proxyVersionAtLeast(proxyVersion, THINKING_DISABLE_FLOOR)
+    ) {
+      return false;
+    }
+  }
   const declared: unknown = entry.model_info?.reasoning_effort_levels;
   if (Array.isArray(declared)) {
     return declared.some((effort) => typeof effort === "string" && normalizeEffort(effort) === level);
@@ -235,6 +263,7 @@ function reasoningLevelMap(
   entries: readonly ModelInfoEntry[],
   catalogEfforts: readonly (readonly string[] | undefined)[],
   catalogMaps: readonly DiscoveredModel["thinkingLevelMap"][],
+  proxyVersion?: ProxyVersion,
 ): DiscoveredModel["thinkingLevelMap"] {
   const publicSets = catalogEfforts
     .filter((levels): levels is readonly string[] => levels !== undefined)
@@ -257,14 +286,14 @@ function reasoningLevelMap(
   }
 
   for (const level of EXTENDED_LEVELS) {
-    const reported = entries.map((entry) => reportedLevel(entry, level));
+    const reported = entries.map((entry) => reportedLevel(entry, level, proxyVersion));
     if (reported.some((value) => value === false)) map[level] = null;
     else if (reported.length > 0 && reported.every((value) => value === true)) {
       map[level] = level === "off" ? "none" : level;
     }
   }
   for (const level of ["xhigh", "max"] as const) {
-    if (!entries.every((entry) => reportedLevel(entry, level) === true)) map[level] = null;
+    if (!entries.every((entry) => reportedLevel(entry, level, proxyVersion) === true)) map[level] = null;
   }
   return map;
 }
@@ -809,6 +838,7 @@ function kimiDeploymentEvidence(entry: ModelInfoEntry): {
 export function reduceModelGroup(
   entries: readonly ModelInfoEntry[],
   resolveCatalog: CatalogResolver,
+  proxyVersion?: ProxyVersion,
 ): ReducedModelGroup | undefined {
   const { candidates, candidateModes, routable: deployments } = canonicalModelInfoDeployments(entries);
   if (candidates.length === 0) return undefined;
@@ -940,16 +970,19 @@ export function reduceModelGroup(
       deployments.length > 0 &&
       deployments.every((entry) => acceptedParams(entry).has("reasoning_effort") || optsIntoEffortCarrier(entry)));
   const publicEfforts = catalogAuthority.map((catalog) => catalog?.effortLevels);
-  const evidenceLevelMap = reasoningLevelMap(deployments, publicEfforts, [
-    intersectThinkingLevelMaps(catalogAuthority.map((catalog) => catalog?.thinkingLevelMap)),
-  ]);
+  const evidenceLevelMap = reasoningLevelMap(
+    deployments,
+    publicEfforts,
+    [intersectThinkingLevelMaps(catalogAuthority.map((catalog) => catalog?.thinkingLevelMap))],
+    proxyVersion,
+  );
   let thinkingLevelMap = reasoning && acceptsResponsesReasoningControl ? evidenceLevelMap : undefined;
   if (api === "anthropic-messages") {
     thinkingLevelMap = intersectThinkingLevelMaps(catalogs.map((catalog) => catalog?.messagesThinkingLevelMap));
     // Native serializer restrictions apply even when catalog pricing is withheld.
     // Router flags can also deny Pi's implicit default levels, never add a level.
     for (const level of EXTENDED_LEVELS) {
-      const reported = deployments.map((entry) => reportedLevel(entry, level));
+      const reported = deployments.map((entry) => reportedLevel(entry, level, proxyVersion));
       if (
         reported.some((value) => value === false) ||
         ((level === "xhigh" || level === "max") &&
@@ -984,12 +1017,17 @@ export function reduceModelGroup(
   const semanticMap = semanticReasoningPolicy.thinkingLevelMap;
   const hasEvidenceLevels = Object.values(evidenceLevelMap ?? {}).some((level) => level !== null);
   const semanticBinary = semanticReasoningPolicy.compat?.supportsReasoningEffort === false && !hasEvidenceLevels;
-  const explicitOffDenial = deployments.some((entry) => reportedLevel(entry, "off") === false);
+  const explicitOffDenial = deployments.some((entry) => reportedLevel(entry, "off", proxyVersion) === false);
+  // Without the effort carrier, the semantic carrier (`thinking`) sends the disable itself, so no
+  // effort evidence or proxy release decides off; only a backend that always thinks still denies it.
+  const alwaysThinks = deployments.some((entry) => wireBoolean(entry.model_info?.thinking_always_on) === true);
   const reasoningPolicy = semanticMap
     ? {
         ...semanticReasoningPolicy,
         thinkingLevelMap: !acceptsResponsesReasoningControl
-          ? semanticMap
+          ? alwaysThinks
+            ? { ...semanticMap, off: null }
+            : semanticMap
           : semanticBinary
             ? { ...semanticMap, ...deniedLevels(evidenceLevelMap) }
             : {

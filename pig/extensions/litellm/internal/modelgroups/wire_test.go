@@ -56,7 +56,7 @@ func TestMistypedWireFields(t *testing.T) {
 		if got.ContextWindow != 8_000 || got.API != types.APIOpenAICompletions {
 			t.Fatalf("%v %s", got.ContextWindow, got.API)
 		}
-		if ReduceModelGroup([]types.ModelInfoEntry{roomy, embedding}, resolveCatalog) != nil {
+		if ReduceModelGroup([]types.ModelInfoEntry{roomy, embedding}, resolveCatalog, nil) != nil {
 			t.Fatal("expected nil")
 		}
 		got = mustReduce(t, []types.ModelInfoEntry{unreadable}, resolveCatalog)

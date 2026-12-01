@@ -183,6 +183,14 @@ func ResolveIdentity(entry types.ModelInfoEntry) *Identity {
 
 // ResolveCatalogProvider is resolveCatalogProvider; "" means undefined.
 func ResolveCatalogProvider(entry types.ModelInfoEntry) string {
+	// model_info.pricing_provider (LiteLLM 1.109.0+) is the operator naming the catalog that prices
+	// this deployment. It outranks every inference, and it is a pricing statement, not routing
+	// evidence, so RoutesOnlyThrough keeps ignoring it.
+	if entry.ModelInfo != nil {
+		if priced := strings.ToLower(strings.TrimSpace(entry.ModelInfo.PricingProvider)); priced != "" {
+			return priced
+		}
+	}
 	row := fieldsOf(entry)
 	identity := ResolveIdentity(entry)
 	if identity != nil && identity.Provider != "" && !genericCatalogProviders[identity.Provider] {

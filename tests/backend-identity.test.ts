@@ -290,7 +290,7 @@ describe("resolveBackendIdentity", () => {
     for (const id of ["azure/kimi-k3", "deepseek-v4", "glm-5"]) {
       expect(isOpenAIBackend(id)).toBe(false);
     }
-    expect(LITELLM_DISCOVERY_VERSION).toBe(16);
+    expect(LITELLM_DISCOVERY_VERSION).toBe(17);
   });
 
   it("takes the family from the model id, never from an adapter prefix", () => {
@@ -332,6 +332,37 @@ describe("resolveBackendIdentity", () => {
 });
 
 describe("resolveCatalogProvider", () => {
+  it("takes a declared pricing_provider over every inference, including a conflicting one", () => {
+    // LiteLLM 1.109.0+: the operator names the catalog that prices the deployment. A deployment id
+    // equal to another provider's catalog key is exactly the conflict this settles.
+    expect(
+      resolveCatalogProvider({
+        model_info: { base_model: "zai-org/GLM-5.2", litellm_provider: "openai", pricing_provider: "baseten" },
+        litellm_params: { model: "openai/zai-org/GLM-5.2", custom_llm_provider: "openai" },
+      }),
+    ).toBe("baseten");
+    // Trimmed and lowercased like the other wire providers, and an unset one changes nothing.
+    expect(resolveCatalogProvider({ model_info: { base_model: "gpt-5.2", pricing_provider: "  BaseTen " } })).toBe(
+      "baseten",
+    );
+    expect(
+      resolveCatalogProvider({
+        model_info: { base_model: "anthropic/claude-sonnet-5-5", pricing_provider: "   " },
+      }),
+    ).toBe("anthropic");
+  });
+
+  it("keeps pricing_provider out of routing evidence", () => {
+    // It prices a deployment; it never says which API the request goes to, so the strict-tool,
+    // Messages and prompt-cache gates must not see it.
+    const row = {
+      model_info: { base_model: "claude-sonnet-5-5", pricing_provider: "anthropic" },
+      litellm_params: { model: "bedrock/claude-sonnet-5-5", custom_llm_provider: "bedrock" },
+    };
+    expect(resolveCatalogProvider(row)).toBe("anthropic");
+    expect(routesOnlyThrough(row, new Set(["anthropic"]))).toBe(false);
+  });
+
   it.each(["azure", "azure_ai", "custom_openai", "openai", "openai_like", "text-completion-openai"])(
     "prefers the configured adapter over generic %s metadata",
     (reported) => {

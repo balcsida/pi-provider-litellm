@@ -39,7 +39,7 @@ func TestReduceModelGroup(t *testing.T) {
 			ReasoningPolicy:           ReasoningPolicy{Reasoning: false},
 		}
 		for _, order := range permutations(deployments) {
-			eq(t, ReduceModelGroup(order, resolveCatalog), expected)
+			eq(t, ReduceModelGroup(order, resolveCatalog, nil), expected)
 		}
 	})
 
@@ -48,14 +48,14 @@ func TestReduceModelGroup(t *testing.T) {
 		conflicting := row(idMode("deployment-a", "chat"), info(func(i *types.ModelInfoDetails) { i.MaxInputTokens = f(8_000) }))
 		anonymous := row(idMode("", "chat"))
 
-		eq(t, ReduceModelGroup([]types.ModelInfoEntry{repeated, repeated}, resolveCatalog),
-			ReduceModelGroup([]types.ModelInfoEntry{repeated}, resolveCatalog))
+		eq(t, ReduceModelGroup([]types.ModelInfoEntry{repeated, repeated}, resolveCatalog, nil),
+			ReduceModelGroup([]types.ModelInfoEntry{repeated}, resolveCatalog, nil))
 		// Conflicting variants of one deployment id both stay in the reduction.
 		expected := mustReduce(t, []types.ModelInfoEntry{repeated, conflicting}, resolveCatalog)
 		if expected.ContextWindow != 8_000 {
 			t.Fatalf("contextWindow %v", expected.ContextWindow)
 		}
-		eq(t, ReduceModelGroup([]types.ModelInfoEntry{conflicting, repeated}, resolveCatalog), expected)
+		eq(t, ReduceModelGroup([]types.ModelInfoEntry{conflicting, repeated}, resolveCatalog, nil), expected)
 
 		// Exact id-less repeats remain plural: equal content is not enough evidence that two rows
 		// describe the same deployment.
@@ -63,7 +63,7 @@ func TestReduceModelGroup(t *testing.T) {
 		ReduceModelGroup([]types.ModelInfoEntry{anonymous, anonymous}, func(types.ModelInfoEntry) *CatalogResolution {
 			calls++
 			return nil
-		})
+		}, nil)
 		if calls != 2 {
 			t.Fatalf("calls %d", calls)
 		}
@@ -118,7 +118,7 @@ func TestReduceModelGroup(t *testing.T) {
 			deployment := func(id, mode string) types.ModelInfoEntry {
 				return row(idMode(id, mode), backendModel("internal/"+id))
 			}
-			if got := ReduceModelGroup([]types.ModelInfoEntry{deployment("first", c.first), deployment("second", c.second)}, resolveCatalog); got != nil {
+			if got := ReduceModelGroup([]types.ModelInfoEntry{deployment("first", c.first), deployment("second", c.second)}, resolveCatalog, nil); got != nil {
 				t.Fatalf("expected nil, got %s", dump(got))
 			}
 		})
@@ -225,7 +225,7 @@ func TestReduceModelGroup(t *testing.T) {
 			t.Fatalf("%v %s", got.ContextWindow, got.API)
 		}
 		// Genuinely non-chat: rejects the entire mixed route.
-		if ReduceModelGroup([]types.ModelInfoEntry{roomy, embedding}, resolveCatalog) != nil {
+		if ReduceModelGroup([]types.ModelInfoEntry{roomy, embedding}, resolveCatalog, nil) != nil {
 			t.Fatal("expected nil")
 		}
 		// A lone unreadable row is surfaced conservatively rather than silently hidden.
@@ -236,7 +236,7 @@ func TestReduceModelGroup(t *testing.T) {
 	})
 
 	t.Run("drops a group when every deployment is non-chat", func(t *testing.T) {
-		got := ReduceModelGroup([]types.ModelInfoEntry{row(idMode("embed-a", "embedding")), row(idMode("embed-b", "embedding"))}, resolveCatalog)
+		got := ReduceModelGroup([]types.ModelInfoEntry{row(idMode("embed-a", "embedding")), row(idMode("embed-b", "embedding"))}, resolveCatalog, nil)
 		if got != nil {
 			t.Fatal("expected nil")
 		}
