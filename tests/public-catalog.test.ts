@@ -128,7 +128,15 @@ describe("loadPublicCatalog", () => {
   );
 
   it("falls back to OpenAI when the Azure catalog does not know the model", async () => {
-    vi.mocked(getModels).mockReturnValueOnce([]);
+    const actual = await vi.importActual<typeof import("@earendil-works/pi-ai/compat")>("@earendil-works/pi-ai/compat");
+    // Pin the OpenAI entry: Pi's own catalog retires old models (pi-ai 1.7.0 dropped gpt-4).
+    const [template] = actual.getModels("openai");
+    vi.mocked(getModels).mockImplementation(((provider: string) =>
+      provider === "azure"
+        ? []
+        : provider === "openai"
+          ? [{ ...template, id: "gpt-4", contextWindow: 8192 }]
+          : actual.getModels(provider as never)) as never);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => response({})),

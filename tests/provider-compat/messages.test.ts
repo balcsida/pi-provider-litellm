@@ -321,9 +321,11 @@ describe("Anthropic Messages wire compatibility", () => {
     });
     const serializedTools = requests[0]?.tools as Array<Record<string, unknown>>;
     expect(serializedTools[0]).not.toHaveProperty("strict");
-    // Without strict, pi-ai's ordinary tool serialization forwards only type/properties/required.
+    // Without strict, pi-ai's ordinary tool serialization forwards type/properties/required and,
+    // since pi-ai 1.6.0, the root additionalProperties.
     expect(serializedTools[0]?.input_schema).toEqual({
       type: "object",
+      additionalProperties: false,
       properties: { key: { type: "string" } },
       required: ["key"],
     });
