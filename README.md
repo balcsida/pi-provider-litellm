@@ -15,25 +15,55 @@ Discovers models from self-hosted LiteLLM proxies and registers them under Pi pr
   <a href="https://github.com/Rocket-Money"><img src="https://github.com/Rocket-Money.png?size=96" width="48" height="48" alt="Rocket Money" title="Rocket Money"></a>
   <a href="https://github.com/tata1mg"><img src="https://github.com/tata1mg.png?size=96" width="48" height="48" alt="Tata 1mg" title="Tata 1mg"></a>
   <a href="https://github.com/invitae"><img src="https://github.com/invitae.png?size=96" width="48" height="48" alt="Invitae" title="Invitae"></a>
+  <a href="https://github.com/celonis"><img src="https://github.com/celonis.png?size=96" width="48" height="48" alt="Celonis" title="Celonis"></a>
+  <a href="https://github.com/Consensys"><img src="https://github.com/Consensys.png?size=96" width="48" height="48" alt="Consensys" title="Consensys"></a>
+  <a href="https://github.com/mercedes-benz"><img src="https://github.com/mercedes-benz.png?size=96" width="48" height="48" alt="Mercedes-Benz Tech Innovation" title="Mercedes-Benz Tech Innovation"></a>
+  <a href="https://github.com/nodejs"><img src="https://github.com/nodejs.png?size=96" width="48" height="48" alt="Node.js" title="Node.js"></a>
+  <a href="https://www.labcorp.com"><img src="https://www.google.com/s2/favicons?domain=labcorp.com&amp;sz=128" width="48" height="48" alt="Labcorp" title="Labcorp"></a>
+  <a href="https://www.corteva.com"><img src="https://www.google.com/s2/favicons?domain=corteva.com&amp;sz=128" width="48" height="48" alt="Corteva Agriscience" title="Corteva Agriscience"></a>
+  <a href="https://www.tsinghua.edu.cn/en/"><img src="https://upload.wikimedia.org/wikipedia/commons/e/ec/Tsinghua_University_Logo.svg" width="48" height="48" alt="Tsinghua University" title="Tsinghua University"></a>
+  <a href="https://en.wikipedia.org/wiki/Sichuan_Agricultural_University"><img src="https://upload.wikimedia.org/wikipedia/en/9/9b/Logo_of_Sichuan_Agricultural_University.png" width="48" height="48" alt="Sichuan Agricultural University" title="Sichuan Agricultural University"></a>
+  <a href="https://github.com/whatnot-inc"><img src="https://github.com/whatnot-inc.png?size=96" width="48" height="48" alt="Whatnot" title="Whatnot"></a>
+  <a href="https://github.com/hopper"><img src="https://github.com/hopper.png?size=96" width="48" height="48" alt="Hopper" title="Hopper"></a>
+  <a href="https://github.com/drata"><img src="https://github.com/drata.png?size=96" width="48" height="48" alt="Drata" title="Drata"></a>
+  <a href="https://github.com/deriv-com"><img src="https://github.com/deriv-com.png?size=96" width="48" height="48" alt="Deriv" title="Deriv"></a>
+  <a href="https://www.arcadyan.com"><img src="https://www.arcadyan.com/static/images/favicons/favicon.a944267a3e30.ico" width="48" height="48" alt="Arcadyan" title="Arcadyan"></a>
+  <a href="https://github.com/karnov"><img src="https://github.com/karnov.png?size=96" width="48" height="48" alt="Karnov Group" title="Karnov Group"></a>
+  <a href="https://ailoone.com"><img src="https://www.google.com/s2/favicons?domain=ailoone.com&amp;sz=128" width="48" height="48" alt="ailoone" title="ailoone"></a>
   <a href="https://github.com/AOEpeople"><img src="https://github.com/AOEpeople.png?size=96" width="48" height="48" alt="AOE" title="AOE"></a>
   <a href="https://github.com/anjaraeu"><img src="https://github.com/anjaraeu.png?size=96" width="48" height="48" alt="Anjara" title="Anjara"></a>
+  <a href="https://github.com/poweredbyanons"><img src="https://github.com/poweredbyanons.png?size=96" width="48" height="48" alt="Anon Haüs" title="Anon Haüs"></a>
   <a href="https://github.com/automatearmy"><img src="https://github.com/automatearmy.png?size=96" width="48" height="48" alt="Automate Army" title="Automate Army"></a>
   <a href="https://github.com/Baur-Software"><img src="https://github.com/Baur-Software.png?size=96" width="48" height="48" alt="Baur Software" title="Baur Software"></a>
   <a href="https://github.com/braincompany"><img src="https://github.com/braincompany.png?size=96" width="48" height="48" alt="Brain Co." title="Brain Co."></a>
+  <a href="https://github.com/carcinize-corp"><img src="https://github.com/carcinize-corp.png?size=96" width="48" height="48" alt="carcinize corp" title="carcinize corp"></a>
+  <a href="https://github.com/CESARBR"><img src="https://github.com/CESARBR.png?size=96" width="48" height="48" alt="CESAR" title="CESAR"></a>
   <a href="https://github.com/cin-ufpe"><img src="https://github.com/cin-ufpe.png?size=96" width="48" height="48" alt="CIn-UFPE" title="CIn-UFPE"></a>
+  <a href="https://dreher.in"><img src="https://www.google.com/s2/favicons?domain=dreher.in&amp;sz=128" width="48" height="48" alt="dreher.in" title="dreher.in"></a>
   <a href="https://github.com/envite-consulting"><img src="https://github.com/envite-consulting.png?size=96" width="48" height="48" alt="envite consulting" title="envite consulting"></a>
+  <a href="https://getflex.com"><img src="https://www.google.com/s2/favicons?domain=getflex.com&amp;sz=128" width="48" height="48" alt="Flex" title="Flex"></a>
+  <a href="https://github.com/FR-Webservices"><img src="https://github.com/FR-Webservices.png?size=96" width="48" height="48" alt="FR-Webservices" title="FR-Webservices"></a>
   <a href="https://github.com/Franken-Tech"><img src="https://github.com/Franken-Tech.png?size=96" width="48" height="48" alt="Franken.Tech" title="Franken.Tech"></a>
+  <a href="https://www.fundment.com"><img src="https://www.google.com/s2/favicons?domain=fundment.com&amp;sz=128" width="48" height="48" alt="Fundment" title="Fundment"></a>
+  <a href="https://gruuna.com"><img src="https://www.google.com/s2/favicons?domain=gruuna.com&amp;sz=128" width="48" height="48" alt="gruuna" title="gruuna"></a>
   <a href="https://github.com/hyperfiddle"><img src="https://github.com/hyperfiddle.png?size=96" width="48" height="48" alt="Hyperfiddle" title="Hyperfiddle"></a>
+  <a href="https://github.com/itnav"><img src="https://github.com/itnav.png?size=96" width="48" height="48" alt="Itnav Ishinomaki" title="Itnav Ishinomaki"></a>
+  <a href="https://mobilversichert.de"><img src="https://www.google.com/s2/favicons?domain=mobilversichert.de&amp;sz=128" width="48" height="48" alt="Munich General Insurance Services (mobilversichert)" title="Munich General Insurance Services (mobilversichert)"></a>
+  <a href="https://github.com/penumbral-labs"><img src="https://github.com/penumbral-labs.png?size=96" width="48" height="48" alt="Penumbral Labs" title="Penumbral Labs"></a>
   <a href="https://github.com/Possehl-Digital-Services"><img src="https://github.com/Possehl-Digital-Services.png?size=96" width="48" height="48" alt="Possehl Digital Services" title="Possehl Digital Services"></a>
   <a href="https://github.com/Premian-Labs"><img src="https://github.com/Premian-Labs.png?size=96" width="48" height="48" alt="Premia" title="Premia"></a>
+  <a href="https://github.com/prodyna"><img src="https://github.com/prodyna.png?size=96" width="48" height="48" alt="PRODYNA" title="PRODYNA"></a>
   <a href="https://github.com/Pronovix"><img src="https://github.com/Pronovix.png?size=96" width="48" height="48" alt="Pronovix" title="Pronovix"></a>
+  <a href="https://github.com/pyxlr"><img src="https://github.com/pyxlr.png?size=96" width="48" height="48" alt="PYXLR" title="PYXLR"></a>
+  <a href="https://huggingface.co/scenset"><img src="https://cdn-avatars.huggingface.co/v1/production/uploads/638d4a405e14c2f386786303/Qh_X4-MnapF7-RqRthrax.png" width="48" height="48" alt="Scenset" title="Scenset"></a>
+  <a href="https://github.com/sipgate"><img src="https://github.com/sipgate.png?size=96" width="48" height="48" alt="sipgate" title="sipgate"></a>
   <a href="https://github.com/WikiTeq"><img src="https://github.com/WikiTeq.png?size=96" width="48" height="48" alt="WikiTeq" title="WikiTeq"></a>
 </p>
 
 <p align="center"><sub>
-* "Trusted" means somebody starred the repo, opened an issue or sent a PR. Yes, bug reports count as trust.<br>
+* "Trusted" means somebody starred or forked the repo, opened an issue or sent a PR. Yes, bug reports count as trust.<br>
 ** Could be managers, I didn't check.<br>
-*** Going by the company field of their GitHub profile, which everybody updates right after changing jobs.<br>
+*** Going by whatever their GitHub profile, commit emails or LinkedIn say, which everybody updates right after changing jobs.<br>
 None of these companies has endorsed this extension, paid for it, or most likely heard of it. There is no enterprise plan.<br>
 Want your logo here? Star the repo and wait for me to notice. Want it gone? <a href="https://github.com/balcsida/pi-provider-litellm/issues/new">Open an issue</a>, which, sadly, counts as trust.
 </sub></p>
