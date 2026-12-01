@@ -408,6 +408,7 @@ func loginAPIKey(ctx context.Context, interaction ai.AuthInteraction, definition
 type tokenFailure struct {
 	transient bool
 	message   string
+	code      string // the OAuth error code of a rejected request, which the device flow polls on
 }
 
 // postTokenForm POSTs a token form without following redirects; each flow validates its own success fields.
@@ -416,20 +417,21 @@ func postTokenForm(ctx context.Context, endpoint string, form url.Values, header
 	response, err := doAuth(ctx, http.MethodPost, endpoint, authRequestHeaders(headers, "application/x-www-form-urlencoded"), []byte(form.Encode()))
 	if err != nil {
 		if errors.Is(err, errAuthNetwork) {
-			return nil, &tokenFailure{true, label + " token exchange failed (network error)"}, nil
+			return nil, &tokenFailure{transient: true, message: label + " token exchange failed (network error)"}, nil
 		}
 		return nil, nil, err
 	}
 	if response.bodyErr != nil && response.ok() {
-		return nil, &tokenFailure{true, label + " token exchange failed (network error)"}, nil
+		return nil, &tokenFailure{transient: true, message: label + " token exchange failed (network error)"}, nil
 	}
 	data := response.object()
 	if !response.ok() {
 		message := fmt.Sprintf("%s token exchange failed (HTTP %d)", label, response.status)
-		if code := oauthErrorCode(data["error"]); code != "" {
+		code := oauthErrorCode(data["error"])
+		if code != "" {
 			message = fmt.Sprintf("%s token exchange rejected (%s)", label, code)
 		}
-		return nil, &tokenFailure{response.status == http.StatusTooManyRequests || response.status >= 500, message}, nil
+		return nil, &tokenFailure{response.status == http.StatusTooManyRequests || response.status >= 500, message, code}, nil
 	}
 	if data == nil {
 		data = map[string]any{}
@@ -453,7 +455,7 @@ func requestPkceToken(ctx context.Context, endpoint string, form url.Values, hea
 	if err != nil || failure != nil {
 		return nil, failure, err
 	}
-	invalid := &tokenFailure{false, "LiteLLM token exchange returned an invalid response"}
+	invalid := &tokenFailure{message: "LiteLLM token exchange returned an invalid response"}
 	expiresIn, hasLifetime := data["expires_in"].(float64)
 	if !hasLifetime || math.IsNaN(expiresIn) || math.IsInf(expiresIn, 0) || expiresIn <= 0 {
 		return nil, invalid, nil
@@ -758,9 +760,16 @@ func authorizationURL(endpoint string, params map[string]string) (string, error)
 type oidcConfig struct {
 	issuer, clientID, scope string
 	redirectPorts           []int
+	deviceCode              bool
 }
 
-type oidcDiscovery struct{ issuer, authorizationEndpoint, tokenEndpoint string }
+// deviceAuthorizationEndpoint is empty when the IdP advertises none.
+type oidcDiscovery struct {
+	issuer, authorizationEndpoint, tokenEndpoint, deviceAuthorizationEndpoint string
+}
+
+// oidcDeviceSecond is the unit of the device flow's poll interval; tests shorten it.
+var oidcDeviceSecond = time.Second
 
 func parseOidcConfig(raw any) (oidcConfig, error) {
 	invalid := func(field, expected string) error {
@@ -799,7 +808,15 @@ func parseOidcConfig(raw any) (oidcConfig, error) {
 			ports = append(ports, int(port))
 		}
 	}
-	return oidcConfig{issuer: issuer, clientID: object["clientId"].(string), scope: scope, redirectPorts: ports}, nil
+	deviceCode := false
+	if value := object["deviceCode"]; value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return oidcConfig{}, invalid("oidc.deviceCode", "true or false")
+		}
+		deviceCode = flag
+	}
+	return oidcConfig{issuer: issuer, clientID: object["clientId"].(string), scope: scope, redirectPorts: ports, deviceCode: deviceCode}, nil
 }
 
 func contains(items []string, want string) bool {
@@ -844,7 +861,8 @@ func discoverOidc(ctx context.Context, issuer string) (*oidcDiscovery, error) {
 	if !ok {
 		return nil, errors.New("OIDC discovery has invalid token_endpoint")
 	}
-	return &oidcDiscovery{issuer: advertised, authorizationEndpoint: authorizationEndpoint, tokenEndpoint: tokenEndpoint}, nil
+	deviceEndpoint, _ := httpsURL(data["device_authorization_endpoint"], true)
+	return &oidcDiscovery{issuer: advertised, authorizationEndpoint: authorizationEndpoint, tokenEndpoint: tokenEndpoint, deviceAuthorizationEndpoint: deviceEndpoint}, nil
 }
 
 type oidcToken struct {
@@ -873,10 +891,10 @@ func requestOidcToken(ctx context.Context, endpoint string, form url.Values, exp
 		claims = jwtClaims(idToken)
 	}
 	if claims == nil {
-		return nil, &tokenFailure{false, "OIDC token response has no valid id_token"}, nil
+		return nil, &tokenFailure{message: "OIDC token response has no valid id_token"}, nil
 	}
 	invalid := func(claim string) (*oidcToken, *tokenFailure, error) {
-		return nil, &tokenFailure{false, "OIDC id_token has invalid " + claim}, nil
+		return nil, &tokenFailure{message: "OIDC id_token has invalid " + claim}, nil
 	}
 	if issuer, ok := claims["iss"].(string); !ok || issuer != expected.issuer {
 		return invalid("iss")
@@ -922,10 +940,102 @@ func requestOidcToken(ctx context.Context, endpoint string, form url.Values, exp
 	return &oidcToken{access: idToken, refresh: refresh, expires: int64(expiresAt), subject: subject}, nil, nil
 }
 
+func oidcCredential(token *oidcToken, baseURL string, config oidcConfig, discovery *oidcDiscovery) ai.Credential {
+	credential := newOAuthCredential(token.access, token.refresh, float64(token.expires), baseURL)
+	setExtra(&credential, "flow", oidcFlow)
+	setExtra(&credential, "issuer", discovery.issuer)
+	setExtra(&credential, "clientId", config.clientID)
+	setExtra(&credential, "tokenEndpoint", discovery.tokenEndpoint)
+	setExtra(&credential, "subject", token.subject)
+	// ai.Credential has its own scope field: PiG would move an Extra "scope" there on the next load.
+	credential.Scope = config.scope
+	return credential
+}
+
+var oidcUserCode = regexp.MustCompile(`^[\w-]{1,64}$`)
+
+// loginOidcDevice is RFC 8628 device authorization, only under `oidc.deviceCode: true`: the code can be approved
+// from any browser, so a code someone else started can be phished, which the loopback flow rules out. The PKCE
+// pair is the extension Keycloak can require of public clients; an IdP that does not know it ignores both parameters.
+func loginOidcDevice(ctx context.Context, interaction ai.AuthInteraction, baseURL string, config oidcConfig, discovery *oidcDiscovery) (ai.Credential, error) {
+	if discovery.deviceAuthorizationEndpoint == "" {
+		return ai.Credential{}, errors.New("OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in")
+	}
+	verifier := randomToken()
+	start, failure, err := postTokenForm(ctx, discovery.deviceAuthorizationEndpoint, url.Values{
+		"client_id":             {config.clientID},
+		"scope":                 {config.scope},
+		"code_challenge":        {pkceChallenge(verifier)},
+		"code_challenge_method": {"S256"},
+	}, nil, "OIDC")
+	if err != nil {
+		return ai.Credential{}, err
+	}
+	if failure != nil {
+		if failure.code != "" {
+			return ai.Credential{}, fmt.Errorf("OIDC device authorization rejected (%s)", failure.code)
+		}
+		return ai.Credential{}, errors.New("OIDC device authorization failed")
+	}
+	deviceCode, _ := start["device_code"].(string)
+	userCode, _ := start["user_code"].(string)
+	// Only verification_uri is shown: verification_uri_complete would skip the step where the user compares the code.
+	verificationURI, okURI := httpsURL(start["verification_uri"], true)
+	expiresIn, okExpiry := positiveNumber(start["expires_in"])
+	if !isAuthToken(start["device_code"]) || !oidcUserCode.MatchString(userCode) || !okURI || !okExpiry {
+		return ai.Credential{}, errors.New("OIDC device authorization returned an invalid response")
+	}
+	notifyAuth(interaction, ai.AuthDeviceCodeEvent{UserCode: userCode, VerificationURI: verificationURI, ExpiresInSeconds: &expiresIn})
+	seconds := 5.0
+	// RFC 8628 treats `interval` as a minimum wait with no upper bound, so a larger one is honored rather
+	// than replaced by a faster default. One past the deadline simply expires the login below.
+	if interval, ok := start["interval"].(float64); ok && interval >= 1 {
+		seconds = interval
+	}
+	deadline := now().Add(time.Duration(expiresIn * float64(time.Second)))
+	for {
+		wait := time.Duration(seconds * float64(oidcDeviceSecond))
+		if !now().Add(wait).Before(deadline) {
+			return ai.Credential{}, errors.New("OIDC device login expired")
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return ai.Credential{}, context.Cause(ctx)
+		}
+		token, failure, err := requestOidcToken(ctx, discovery.tokenEndpoint, url.Values{
+			"grant_type":    {"urn:ietf:params:oauth:grant-type:device_code"},
+			"device_code":   {deviceCode},
+			"client_id":     {config.clientID},
+			"code_verifier": {verifier},
+		}, expectedIDToken{issuer: discovery.issuer, clientID: config.clientID}, "")
+		if err != nil {
+			return ai.Credential{}, err
+		}
+		if failure == nil {
+			return oidcCredential(token, baseURL, config, discovery), nil
+		}
+		if failure.code == "slow_down" {
+			seconds += 5
+		} else if failure.transient {
+			// RFC 8628 requires polling to slow down after a connection timeout, with exponential backoff
+			// recommended. Every transient failure here is a request that did not complete, so all back off.
+			seconds *= 2
+		} else if failure.code != "authorization_pending" {
+			return ai.Credential{}, errors.New(failure.message)
+		}
+	}
+}
+
 func loginOidc(ctx context.Context, interaction ai.AuthInteraction, baseURL string, config oidcConfig) (ai.Credential, error) {
 	discovery, err := discoverOidc(ctx, config.issuer)
 	if err != nil {
 		return ai.Credential{}, err
+	}
+	if config.deviceCode {
+		return loginOidcDevice(ctx, interaction, baseURL, config, discovery)
 	}
 	verifier, nonce := randomToken(), randomToken()
 	return withLoopbackCallback(ctx, "OIDC", config.redirectPorts, func(callback loopbackCallback) (ai.Credential, error) {
@@ -960,15 +1070,7 @@ func loginOidc(ctx context.Context, interaction ai.AuthInteraction, baseURL stri
 		if failure != nil {
 			return ai.Credential{}, errors.New(failure.message)
 		}
-		credential := newOAuthCredential(token.access, token.refresh, float64(token.expires), baseURL)
-		setExtra(&credential, "flow", oidcFlow)
-		setExtra(&credential, "issuer", discovery.issuer)
-		setExtra(&credential, "clientId", config.clientID)
-		setExtra(&credential, "tokenEndpoint", discovery.tokenEndpoint)
-		setExtra(&credential, "subject", token.subject)
-		// ai.Credential has its own scope field: PiG would move an Extra "scope" there on the next load.
-		credential.Scope = config.scope
-		return credential, nil
+		return oidcCredential(token, baseURL, config, discovery), nil
 	})
 }
 

@@ -115,7 +115,7 @@ Prerequisites:
 
 - The proxy's JWT auth trusts the IdP's issuer and accepts the client ID as an audience.
 - The IdP has a public client (no client secret) registered for authorization code + PKCE with the loopback redirect `http://127.0.0.1:<port>/callback`.
-- The browser runs on the same machine as Pi.
+- The browser runs on the same machine as Pi, unless you turn on `deviceCode` (see [Device code login](#device-code-login)).
 
 To sign in without configuring anything, choose `Your identity provider (OIDC client ID)…` after confirming the proxy URL, then enter the issuer URL, the client ID, and the scopes (blank for `openid`). Pi checks them like the settings below and stores them with the credential, so the next login to the same proxy offers the same identity provider first. The login prompt does not ask for `redirectPorts`; an IdP that only accepts exact pre-registered redirect URIs needs the setting.
 
@@ -137,10 +137,17 @@ To skip that prompt, configure the default `litellm` provider in the global `~/.
 - `clientId` (required): the public client's ID.
 - `scope` (default `"openid"`): must include `openid`.
 - `redirectPorts` (optional): ports tried in order, for IdPs that only accept exact pre-registered redirect URIs. Without it the OS assigns a free port.
+- `deviceCode` (default `false`): sign in with a device code instead of the loopback redirect; see [Device code login](#device-code-login).
 
 With `oidc` set, `Sign in with LiteLLM SSO` confirms the proxy URL and then runs only this flow. Either way, Pi reads `<issuer>/.well-known/openid-configuration`, opens the IdP's authorization page, and exchanges the code for tokens. Login sends nothing to the proxy, and IdP requests never carry `LITELLM_HEADERS` or provider `headers`. An invalid `oidc` setting or entered value fails login with a message naming the field; it never falls back to the LiteLLM flows.
 
 The `id_token` is the bearer token. Pi checks its issuer, audience, authorized party (when present), subject, expiry, and nonce but not its signature; the proxy verifies the signature against the IdP's keys. Pi refreshes it with the refresh token, so the IdP must return a new `id_token` from the refresh grant. Some IdPs only issue a refresh token when the scope includes `offline_access`; without one, run `/login litellm` again when the `id_token` expires.
+
+###### Device code login
+
+Over SSH, in a devcontainer, or on any machine without a browser, the loopback redirect cannot reach Pi. Set `"deviceCode": true` in the `oidc` setting to use the OAuth device authorization grant ([RFC 8628](https://www.rfc-editor.org/rfc/rfc8628)) instead: Pi shows a code and the IdP's verification URL, you approve the code in a browser on any device, and Pi polls the IdP for the tokens. The IdP must list a `device_authorization_endpoint` in its discovery document and allow the grant for the client (in Keycloak, the client's `OAuth 2.0 Device Authorization Grant` capability).
+
+It is off by default, and the login prompt does not offer it, because a device code is easier to phish: anyone can start a login and send you its code, and approving it signs them in as you. Turn it on only where the loopback flow cannot work, and approve only a code that your own Pi is showing. Pi shows the IdP's plain verification URL, never the one with the code filled in, so you always compare the code yourself. The request carries a PKCE challenge, which Keycloak can require of public clients and other IdPs ignore. The `id_token` checks are the same, except the nonce, which this grant does not have.
 
 Pi never derives the IdP from the proxy: LiteLLM's own `/.well-known/openid-configuration`, `oauth-authorization-server`, and `oauth-protected-resource` documents describe LiteLLM's authorization server, not the IdP that signs the JWTs it accepts. Zero-config IdP discovery from the proxy via RFC 9728 is out of scope until LiteLLM publishes it ([BerriAI/litellm#41135](https://github.com/BerriAI/litellm/issues/41135)).
 

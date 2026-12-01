@@ -1083,7 +1083,8 @@ type PkceToken = {
   teamId?: string;
 };
 
-type TokenFailure = { ok: false; transient: boolean; message: string };
+/** `code` is the OAuth error code of a rejected token request, which the device flow polls on. */
+type TokenFailure = { ok: false; transient: boolean; message: string; code?: string };
 
 type PkceTokenResult = { ok: true; token: PkceToken } | TokenFailure;
 
@@ -1206,6 +1207,7 @@ async function postTokenForm(
     return {
       ok: false,
       transient: response.status === 429 || response.status >= 500,
+      code,
       message: code
         ? `${label} token exchange rejected (${code})`
         : `${label} token exchange failed (HTTP ${response.status})`,
@@ -1445,9 +1447,14 @@ async function loginPkce(
   );
 }
 
-type OidcConfig = { issuer: string; clientId: string; scope: string; redirectPorts: number[] };
+type OidcConfig = { issuer: string; clientId: string; scope: string; redirectPorts: number[]; deviceCode: boolean };
 
-type OidcDiscovery = { issuer: string; authorizationEndpoint: string; tokenEndpoint: string };
+type OidcDiscovery = {
+  issuer: string;
+  authorizationEndpoint: string;
+  tokenEndpoint: string;
+  deviceAuthorizationEndpoint?: string;
+};
 
 type OidcCredentials = OAuthCredentials & {
   flow: typeof OIDC_FLOW;
@@ -1490,7 +1497,9 @@ function parseOidcConfig(raw: unknown): OidcConfig {
     !redirectPorts.every((port) => Number.isInteger(port) && port >= 1 && port <= 65535)
   )
     throw invalid("oidc.redirectPorts", "an array of port numbers from 1 to 65535");
-  return { issuer, clientId: raw.clientId, scope, redirectPorts };
+  const deviceCode = raw.deviceCode ?? false;
+  if (typeof deviceCode !== "boolean") throw invalid("oidc.deviceCode", "true or false");
+  return { issuer, clientId: raw.clientId, scope, redirectPorts, deviceCode };
 }
 
 // IdP requests never carry the proxy's headers: LITELLM_HEADERS and provider headers can hold gateway credentials.
@@ -1515,7 +1524,12 @@ async function discoverOidc(issuer: string, signal?: AbortSignal): Promise<OidcD
   if (!authorizationEndpoint) throw new Error("OIDC discovery has invalid authorization_endpoint");
   const tokenEndpoint = httpsUrl(data.token_endpoint, { allowQuery: true });
   if (!tokenEndpoint) throw new Error("OIDC discovery has invalid token_endpoint");
-  return { issuer: data.issuer, authorizationEndpoint, tokenEndpoint };
+  return {
+    issuer: data.issuer,
+    authorizationEndpoint,
+    tokenEndpoint,
+    deviceAuthorizationEndpoint: httpsUrl(data.device_authorization_endpoint, { allowQuery: true }),
+  };
 }
 
 function jwtClaims(token: string): Record<string, unknown> | undefined {
@@ -1575,8 +1589,98 @@ async function requestOidcToken(
   };
 }
 
+/**
+ * RFC 8628 device authorization, only under `oidc.deviceCode: true`: the code can be approved from any browser,
+ * so a code someone else started can be phished, which the loopback flow rules out. The PKCE pair is the extension
+ * Keycloak can require of public clients; an IdP that does not know it ignores both parameters.
+ */
+async function loginOidcDevice(
+  interaction: AuthInteraction,
+  baseUrl: string,
+  config: OidcConfig,
+  discovery: OidcDiscovery,
+): Promise<OAuthCredential> {
+  if (!discovery.deviceAuthorizationEndpoint)
+    throw new Error("OIDC discovery has no device_authorization_endpoint; remove oidc.deviceCode to sign in");
+  const verifier = randomBytes(32).toString("base64url");
+  const start = await postTokenForm(
+    discovery.deviceAuthorizationEndpoint,
+    new URLSearchParams({
+      client_id: config.clientId,
+      scope: config.scope,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    }),
+    interaction.signal,
+    undefined,
+    "OIDC",
+  );
+  if (!start.ok)
+    throw new Error(
+      start.code ? `OIDC device authorization rejected (${start.code})` : "OIDC device authorization failed",
+    );
+  const { device_code: deviceCode, user_code: userCode, expires_in: expiresIn, interval } = start.data;
+  // Only verification_uri is shown: verification_uri_complete would skip the step where the user compares the code.
+  const verificationUri = httpsUrl(start.data.verification_uri, { allowQuery: true });
+  if (
+    !isAuthToken(deviceCode) ||
+    typeof userCode !== "string" ||
+    !/^[\w-]{1,64}$/.test(userCode) ||
+    !verificationUri ||
+    typeof expiresIn !== "number" ||
+    !(expiresIn > 0)
+  )
+    throw new Error("OIDC device authorization returned an invalid response");
+  interaction.notify({ type: "device_code", userCode, verificationUri, expiresInSeconds: expiresIn });
+  // RFC 8628 treats `interval` as a minimum wait with no upper bound, so a larger one is honored rather
+  // than replaced by a faster default. One past the deadline simply expires the login below.
+  let intervalMs = (typeof interval === "number" && interval >= 1 ? interval : 5) * 1_000;
+  const deadline = Date.now() + expiresIn * 1_000;
+  while (Date.now() + intervalMs < deadline) {
+    await delay(intervalMs, undefined, interaction.signal ? { signal: interaction.signal } : undefined).catch(
+      (error) => {
+        throw interaction.signal?.aborted ? interaction.signal.reason : error;
+      },
+    );
+    const result = await requestOidcToken(
+      discovery.tokenEndpoint,
+      new URLSearchParams({
+        grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+        device_code: deviceCode,
+        client_id: config.clientId,
+        code_verifier: verifier,
+      }),
+      interaction.signal,
+      { issuer: discovery.issuer, clientId: config.clientId },
+    );
+    if (result.ok) {
+      const credential: OidcCredentials = {
+        type: "oauth",
+        access: result.token.access,
+        refresh: result.token.refresh,
+        expires: result.token.expires,
+        baseUrl,
+        flow: OIDC_FLOW,
+        issuer: discovery.issuer,
+        clientId: config.clientId,
+        tokenEndpoint: discovery.tokenEndpoint,
+        subject: result.token.subject,
+        scope: config.scope,
+      };
+      return { ...credential, type: "oauth" };
+    }
+    if (result.code === "slow_down") intervalMs += 5_000;
+    // RFC 8628 requires polling to slow down after a connection timeout, with exponential backoff
+    // recommended. Every transient failure here is a request that did not complete, so all back off.
+    else if (result.transient) intervalMs *= 2;
+    else if (result.code !== "authorization_pending") throw new Error(result.message);
+  }
+  throw new Error("OIDC device login expired");
+}
+
 async function loginOidc(interaction: AuthInteraction, baseUrl: string, config: OidcConfig): Promise<OAuthCredential> {
   const discovery = await discoverOidc(config.issuer, interaction.signal);
+  if (config.deviceCode) return loginOidcDevice(interaction, baseUrl, config, discovery);
   const verifier = randomBytes(32).toString("base64url");
   const nonce = randomBytes(32).toString("base64url");
   return withLoopbackCallback(
