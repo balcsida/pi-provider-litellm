@@ -1,9 +1,12 @@
 # Live counterpart of litellm-smoke.yml: the same LiteLLM proxy and smoke runner, with
 # the upstream being the real Anthropic API instead of VidaiMock. Manual only, because
-# every run spends real credits (a few hundred Haiku tokens). Needs the repository
-# secret ANTHROPIC_API_KEY: an Anthropic Console API key (sk-ant-api...). The monthly
-# Console credits of a Max, Ultra or Team plan cover it once the plan is linked to the
-# key's Console organization; a Claude.ai login token is not an API key.
+# every run spends real credits (a few hundred Haiku tokens). It holds no API key: LiteLLM
+# exchanges the run's GitHub OIDC token for a short-lived Claude API token through a
+# Workload Identity Federation rule in the Claude Console. Set the rule's IDs as repository
+# variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID,
+# ANTHROPIC_SERVICE_ACCOUNT_ID and ANTHROPIC_FEDERATION_WORKSPACE_ID, and match the rule to
+# this repository and the branch you dispatch from. The monthly Console credits of a Max,
+# Ultra or Team plan cover it once the plan is linked to that Console organization.
 name: LiteLLM Live Smoke
 
 on:
@@ -11,6 +14,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   smoke:
@@ -34,16 +38,22 @@ jobs:
       LITELLM_SMOKE_EXPECT_RESPONSE_COST: claude-messages=present claude-chat=present claude-responses=present
       LITELLM_SMOKE_REQUIRE_ALL_PROTOCOLS: '1'
       LITELLM_SMOKE_TIMEOUT_MS: '60000'
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      # Not ANTHROPIC_WORKSPACE_ID: LiteLLM's federation reads this name instead.
+      ANTHROPIC_FEDERATION_WORKSPACE_ID: ${{ vars.ANTHROPIC_FEDERATION_WORKSPACE_ID }}
 
     steps:
-      - name: Check the Anthropic secret
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - name: Check the federation variables
         run: |
-          if [[ -z "$ANTHROPIC_API_KEY" ]]; then
-            echo "Repository secret ANTHROPIC_API_KEY is not set: gh secret set ANTHROPIC_API_KEY" >&2
-            exit 1
-          fi
+          for name in ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID ANTHROPIC_SERVICE_ACCOUNT_ID \
+            ANTHROPIC_FEDERATION_WORKSPACE_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "Repository variable $name is not set: gh variable set $name" >&2
+              exit 1
+            fi
+          done
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -68,7 +78,6 @@ jobs:
                 max_output_tokens: 16
               litellm_params:
                 model: anthropic/${ANTHROPIC_SMOKE_MODEL_MESSAGES}
-                api_key: os.environ/ANTHROPIC_API_KEY
             - model_name: claude-chat
               model_info:
                 mode: chat
@@ -76,7 +85,6 @@ jobs:
                 supported_endpoints: ["/v1/chat/completions"]
               litellm_params:
                 model: anthropic/${ANTHROPIC_SMOKE_MODEL_CHAT}
-                api_key: os.environ/ANTHROPIC_API_KEY
             - model_name: claude-responses
               model_info:
                 # Not supported_endpoints: LiteLLM 1.106 sends a Claude route that lists
@@ -84,21 +92,30 @@ jobs:
                 mode: responses
               litellm_params:
                 model: anthropic/${ANTHROPIC_SMOKE_MODEL_RESPONSES}
-                api_key: os.environ/ANTHROPIC_API_KEY
           general_settings:
             master_key: ${LITELLM_MASTER_KEY}
           YAML
 
       - name: Start LiteLLM proxy
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
+          set -euo pipefail
+          # GitHub's identity token expires about 5 minutes after issue and Anthropic accepts it
+          # once, so it is fetched here, just before the proxy's first Claude call. LiteLLM
+          # exchanges it then and reuses the Claude token for every route in the run.
+          ANTHROPIC_IDENTITY_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -er .value)
+          echo "::add-mask::$ANTHROPIC_IDENTITY_TOKEN"
+          export ANTHROPIC_IDENTITY_TOKEN
           docker run -d \
             --name litellm-smoke \
             -p 4000:4000 \
             -v "$PWD/.tmp/litellm_config.yaml:/app/config.yaml:ro" \
             -e LITELLM_MASTER_KEY \
-            -e ANTHROPIC_API_KEY \
+            -e ANTHROPIC_FEDERATION_RULE_ID \
+            -e ANTHROPIC_ORGANIZATION_ID \
+            -e ANTHROPIC_SERVICE_ACCOUNT_ID \
+            -e ANTHROPIC_FEDERATION_WORKSPACE_ID \
+            -e ANTHROPIC_IDENTITY_TOKEN \
             "$LITELLM_IMAGE" \
             --config /app/config.yaml
 
