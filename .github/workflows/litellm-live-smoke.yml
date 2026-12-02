@@ -100,8 +100,9 @@ jobs:
         run: |
           set -euo pipefail
           # GitHub's identity token expires about 5 minutes after issue and Anthropic accepts it
-          # once, so it is fetched here, just before the proxy's first Claude call. LiteLLM
-          # exchanges it then and reuses the Claude token for every route in the run.
+          # once, so it is fetched after the image download, just before the proxy's first Claude
+          # call. LiteLLM exchanges it then and reuses the Claude token for every route in the run.
+          docker pull --quiet "$LITELLM_IMAGE"
           ANTHROPIC_IDENTITY_TOKEN=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -er .value)
           echo "::add-mask::$ANTHROPIC_IDENTITY_TOKEN"
