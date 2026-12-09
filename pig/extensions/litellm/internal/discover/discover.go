@@ -124,7 +124,7 @@ func routingGroupLimit(value *float64, fallback int) int {
 
 func routingGroupReasoningLevels(info *types.ModelGroupInfoEntry) ai.ThinkingLevelMap {
 	declared := map[string]bool{}
-	if len(info.SupportedReasoningEfforts) > 0 {
+	if info.SupportedReasoningEfforts != nil {
 		for _, effort := range info.SupportedReasoningEfforts {
 			declared[strings.TrimSpace(effort)] = true
 		}
@@ -229,6 +229,9 @@ func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry) *types.DiscoveredM
 		AcceptsResponsesReasoningControl: carrier,
 	})
 	model.Reasoning, model.ThinkingLevelMap, model.Compat = policy.Reasoning, policy.ThinkingLevelMap, policy.Compat
+	// Cache restore rebuilds the level map from this flag; without it every Responses
+	// thinking level would come back denied.
+	model.LiteLLMResponsesReasoningControl = api == ai.APIOpenAIResponses && carrier
 	return model
 }
 

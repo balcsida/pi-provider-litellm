@@ -1134,6 +1134,9 @@ function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | u
     maxTokens: routingGroupLimit(info.max_output_tokens, DEFAULT_MAX_TOKENS),
     api,
     litellmDiscoveryVersion: LITELLM_DISCOVERY_VERSION,
+    // Cache restore rebuilds the level map from this flag; without it every Responses
+    // thinking level would come back denied.
+    ...(api === "openai-responses" && carrier ? { litellmResponsesReasoningControl: true as const } : {}),
   } as DiscoveredModel;
 }
 
@@ -1164,10 +1167,12 @@ async function discoverRoutingGroups(
   if (!result.ok) return [];
   // The endpoint is best effort: an ingress or error middleware can answer 200 with a body
   // that is not the documented envelope, and that must not fail the whole discovery.
-  const rows = Array.isArray(result.data?.data) ? result.data.data : [];
+  const rows: readonly unknown[] = Array.isArray(result.data?.data) ? result.data.data : [];
   const models: DiscoveredModel[] = [];
   for (const row of rows) {
-    const id = wireString(row.model_group)?.trim();
+    if (!row || typeof row !== "object") continue;
+    const info = row as ModelGroupInfoEntry;
+    const id = wireString(info.model_group)?.trim();
     if (
       !id ||
       known.routes.has(id) ||
@@ -1177,7 +1182,7 @@ async function discoverRoutingGroups(
     ) {
       continue;
     }
-    const model = mapFromRoutingGroupInfo(row);
+    const model = mapFromRoutingGroupInfo(info);
     if (model) models.push(model);
   }
   return models;

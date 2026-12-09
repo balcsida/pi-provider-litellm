@@ -6150,6 +6150,13 @@ describe("discoverModels routing groups via /model_group/info", () => {
             { model_group: "gpt-4o", mode: "chat" },
             { model_group: "gpt-heavy", mode: "chat", supported_endpoints: ["/v1/responses"] },
             { model_group: "gpt-mode-only", mode: "responses" },
+            {
+              model_group: "gpt-response-reasoning",
+              mode: "chat",
+              supported_endpoints: ["/v1/responses"],
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort"],
+            },
           ],
         }),
     });
@@ -6160,6 +6167,76 @@ describe("discoverModels routing groups via /model_group/info", () => {
     // Older LiteLLM releases omit supported_endpoints from /model_group/info; an explicit
     // responses mode is the same transport evidence the deployment reducer honors.
     expect(result.models[2]).toMatchObject({ id: "gpt-mode-only", api: "openai-responses" });
+    // Cache restore rebuilds Responses levels from this flag.
+    expect(result.models[3]).toMatchObject({
+      id: "gpt-response-reasoning",
+      api: "openai-responses",
+      litellmResponsesReasoningControl: true,
+      thinkingLevelMap: {
+        off: null,
+        minimal: "minimal",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: null,
+        max: null,
+      },
+    });
+  });
+
+  it("skips a null group row and keeps a valid sibling", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [null, { model_group: "after-null", mode: "chat" }],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing", "after-null"]);
+  });
+
+  it("treats an empty reasoning effort list as no selectable levels", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_group: "empty-efforts",
+              mode: "chat",
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort"],
+              supported_reasoning_efforts: [],
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+    const model = result.models.find((candidate) => candidate.id === "empty-efforts");
+
+    expect(model).toMatchObject({
+      reasoning: true,
+      compat: { supportsStore: false, supportsReasoningEffort: true },
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        xhigh: null,
+        max: null,
+      },
+    });
   });
 
   it("keeps ids expanded from a fully paused wildcard out", async () => {
@@ -6187,7 +6264,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
   });
 
   it("ignores a malformed /model_group/info envelope", async () => {
-    for (const body of [{ data: null }, { data: {} }, null]) {
+    for (const body of [{ data: null }, { data: {} }, null, { data: [null] }]) {
       mockEndpoints({
         "/model/info": () =>
           jsonResponse(200, {

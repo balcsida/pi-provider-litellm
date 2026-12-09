@@ -132,7 +132,9 @@ func TestRoutingGroups_PublishesAResponsesOnlyGroupOnResponses(t *testing.T) {
 		"/model_group/info": fbData(
 			`{"model_group":"gpt-4o","mode":"chat"}`,
 			`{"model_group":"gpt-heavy","mode":"chat","supported_endpoints":["/v1/responses"]}`,
-			`{"model_group":"gpt-mode-only","mode":"responses"}`),
+			`{"model_group":"gpt-mode-only","mode":"responses"}`,
+			`{"model_group":"gpt-response-reasoning","mode":"chat","supported_endpoints":["/v1/responses"],`+
+				`"supports_reasoning":true,"supported_openai_params":["reasoning_effort"]}`),
 	})
 
 	if model := modelByID(t, result.Models, "gpt-heavy"); model.API != ai.APIOpenAIResponses || model.Compat != nil {
@@ -142,6 +144,57 @@ func TestRoutingGroups_PublishesAResponsesOnlyGroupOnResponses(t *testing.T) {
 	// responses mode is the same transport evidence the deployment reducer honors.
 	if model := modelByID(t, result.Models, "gpt-mode-only"); model.API != ai.APIOpenAIResponses || model.Compat != nil {
 		t.Fatalf("model = %+v", model)
+	}
+	// Cache restore rebuilds Responses levels from this flag.
+	model := modelByID(t, result.Models, "gpt-response-reasoning")
+	if model.API != ai.APIOpenAIResponses || !model.LiteLLMResponsesReasoningControl {
+		t.Fatalf("model = %+v", model)
+	}
+	if got, want := model.ThinkingLevelMap[ai.ThinkingLow], "low"; got == nil || *got != want {
+		t.Fatalf("low = %v, want %q", got, want)
+	}
+	if got := model.ThinkingLevelMap[ai.ThinkingMax]; got != nil {
+		t.Fatalf("max = %v, want denied", *got)
+	}
+}
+
+func TestRoutingGroups_SkipsANullRowAndKeepsAValidSibling(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbOK(`{"data":[null,{"model_group":"after-null","mode":"chat"}]}`),
+	})
+
+	var ids []string
+	for _, model := range result.Models {
+		ids = append(ids, model.ID)
+	}
+	if len(ids) != 2 || ids[0] != "existing" || ids[1] != "after-null" {
+		t.Fatalf("ids = %v", ids)
+	}
+}
+
+func TestRoutingGroups_TreatsAnEmptyReasoningEffortListAsNoSelectableLevels(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"empty-efforts","mode":"chat","supports_reasoning":true,` +
+				`"supported_openai_params":["reasoning_effort"],"supported_reasoning_efforts":[]}`),
+	})
+
+	model := modelByID(t, result.Models, "empty-efforts")
+	if !model.Reasoning || model.Compat == nil || model.Compat.SupportsReasoningEffort == nil ||
+		!*model.Compat.SupportsReasoningEffort {
+		t.Fatalf("model = %+v", model)
+	}
+	for _, level := range []ai.ModelThinkingLevel{
+		ai.ThinkingOff, ai.ThinkingMinimal, ai.ThinkingLow, ai.ThinkingMedium,
+		ai.ThinkingHigh, ai.ThinkingXHigh, ai.ThinkingMax,
+	} {
+		if value, ok := model.ThinkingLevelMap[level]; !ok || value != nil {
+			t.Fatalf("level %s = %v (present %v), want denied", level, value, ok)
+		}
 	}
 }
 
@@ -163,6 +216,7 @@ func TestRoutingGroups_IgnoresAMalformedModelGroupInfoEnvelope(t *testing.T) {
 		"null data":   `{"data":null}`,
 		"object data": `{"data":{}}`,
 		"null body":   `null`,
+		"null row":    `{"data":[null]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
