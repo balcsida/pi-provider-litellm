@@ -27,7 +27,7 @@ const (
 )
 
 // DiscoveryVersion is LITELLM_DISCOVERY_VERSION.
-const DiscoveryVersion = 17
+const DiscoveryVersion = 18
 
 // BackendFamily is a backend vendor family; the empty string means no family.
 type BackendFamily string
@@ -191,6 +191,36 @@ type ModelsListEntry struct {
 
 type ModelsListResponse struct {
 	Data []ModelsListEntry `json:"data,omitempty"`
+}
+
+// RoutingGroupPricing is one provider's merged costs in `/model_group/info`.
+type RoutingGroupPricing struct {
+	Provider string              `json:"provider,omitempty"`
+	Costs    map[string]*float64 `json:"costs,omitempty"`
+}
+
+// ModelGroupInfoEntry is a `/model_group/info` row. LiteLLM merges the group's deployments:
+// pricing is the widest rate and supported_endpoints is the union, so neither proves what every
+// member supports.
+type ModelGroupInfoEntry struct {
+	ModelGroup                  string                `json:"model_group,omitempty"`
+	Mode                        *string               `json:"mode,omitempty"`
+	SupportedEndpoints          []string              `json:"supported_endpoints,omitempty"`
+	MaxInputTokens              *float64              `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens             *float64              `json:"max_output_tokens,omitempty"`
+	SupportsReasoning           bool                  `json:"supports_reasoning,omitempty"`
+	SupportsVision              bool                  `json:"supports_vision,omitempty"`
+	SupportedOpenAIParams       []string              `json:"supported_openai_params,omitempty"`
+	SupportedReasoningEfforts   []string              `json:"supported_reasoning_efforts,omitempty"`
+	InputCostPerToken           *float64              `json:"input_cost_per_token,omitempty"`
+	OutputCostPerToken          *float64              `json:"output_cost_per_token,omitempty"`
+	CacheReadInputTokenCost     *float64              `json:"cache_read_input_token_cost,omitempty"`
+	CacheCreationInputTokenCost *float64              `json:"cache_creation_input_token_cost,omitempty"`
+	DeploymentPricing           []RoutingGroupPricing `json:"deployment_pricing,omitempty"`
+}
+
+type ModelGroupInfoResponse struct {
+	Data []ModelGroupInfoEntry `json:"data,omitempty"`
 }
 
 const (

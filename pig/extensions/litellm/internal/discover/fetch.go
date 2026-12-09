@@ -248,6 +248,7 @@ var (
 	reportedAmbiguousRoutes         reportedSet
 	reportedIncompatibleModeRoutes  reportedSet
 	reportedUnreadVersionRoutes     reportedSet
+	reportedRoutingGroupMetadata    reportedSet
 )
 
 func reportBoundedRoutes(set *reportedSet, routes []string, describe func(count int) string, options Options) {
@@ -288,6 +289,13 @@ func reportAmbiguousCatalogAuthority(routes []string, options Options) {
 	reportBoundedRoutes(&reportedAmbiguousRoutes, unique(routes), func(count int) string {
 		return fmt.Sprintf("LiteLLM discovery: %d route group(s) have missing or conflicting deployment provider evidence; "+
 			"catalog limits, pricing, and reasoning metadata are withheld", count)
+	}, options)
+}
+
+func reportRoutingGroupMergedMetadata(routes []string, options Options) {
+	reportBoundedRoutes(&reportedRoutingGroupMetadata, unique(routes), func(count int) string {
+		return fmt.Sprintf("LiteLLM discovery: %d routing group(s) use merged /model_group/info limits and capabilities; "+
+			"they can be wider than an individual deployment supports", count)
 	}, options)
 }
 

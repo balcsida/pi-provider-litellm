@@ -48,6 +48,19 @@
 - Drop a paused deployment (`model_info.blocked: true`, LiteLLM's own `is True` test, v1.87.0+) before grouping
   (`isPaused`): the router never serves it, `/v1/models` hides a route whose every deployment is paused, and
   `/model/info` still lists it. It is no evidence for chat, image or decision routes; the Go port mirrors it.
+- LiteLLM routing groups (`group_name` plus the Router `models` list) are callable names listed by `/v1/models` and
+  `/model_group/info`, but never by `/model/info`. After wildcard expansion, publish a group from
+  `/model_group/info` only when its id is not already an `/model/info` route, a paused route, a wildcard route, or
+  matched by one. The endpoint is best effort: a denial or failed request leaves discovery unchanged. A group row is
+  merged across deployments (max limits, OR capabilities, union of endpoints) and the member deployments are not
+  available, so LiteLLM's values are applied as reported with a once-per-route diagnostic that they can be wider than
+  an individual deployment: Chat Completions unless the endpoint union omits it and includes `/v1/responses` (or the
+  row declares `mode: "responses"` with no endpoint list, which older LiteLLM releases omit); `max_input_tokens` /
+  `max_output_tokens` with the default limits as fallback; image input from `supports_vision`; reasoning only with the
+  `reasoning_effort` carrier, levels from `supported_reasoning_efforts` and the standard `minimal`/`low`/`medium`/`high`
+  otherwise; the ` (incomplete metadata)` marker; and a price field only when the top-level field or every
+  `deployment_pricing` entry declares it (widest rate). A malformed 200 body is ignored. A fully paused wildcard also
+  suppresses ids it would match. The Go port mirrors it.
 - Treat `model_name` as a public route group, not backend evidence. Resolve backend identity from
   `model_info.base_model` before `litellm_params.model`; treat `custom_llm_provider` as provider evidence. LiteLLM
   prepends a `custom_llm_provider` to a configured `litellm_params.model` whose first segment differs

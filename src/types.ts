@@ -160,6 +160,35 @@ export interface ModelsListResponse {
   data?: ModelsListEntry[];
 }
 
+export interface RoutingGroupPricing {
+  provider?: string;
+  costs?: Record<string, number | null>;
+}
+
+// `/model_group/info` merges a model group's deployments; the fields used here are the ones
+// LiteLLM widens across the group (pricing) or reports as a union (endpoints). Deployment
+// identity is not exposed, so nothing here can authorize protocol-specific capabilities.
+export interface ModelGroupInfoEntry {
+  model_group?: string;
+  mode?: string | null;
+  supported_endpoints?: string[] | null;
+  max_input_tokens?: number | null;
+  max_output_tokens?: number | null;
+  supports_reasoning?: boolean | null;
+  supports_vision?: boolean | null;
+  supported_openai_params?: string[] | null;
+  supported_reasoning_efforts?: string[] | null;
+  input_cost_per_token?: number | null;
+  output_cost_per_token?: number | null;
+  cache_read_input_token_cost?: number | null;
+  cache_creation_input_token_cost?: number | null;
+  deployment_pricing?: RoutingGroupPricing[] | null;
+}
+
+export interface ModelGroupInfoResponse {
+  data?: ModelGroupInfoEntry[];
+}
+
 export type AuthFileEntry =
   | { type: "oauth"; access: string; refresh: string; expires: number; baseUrl?: string }
   | { type: "api_key"; key: string };

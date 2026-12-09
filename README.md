@@ -671,6 +671,23 @@ The ` (no metadata)` suffix is reserved for unresolved, evidence-free entries ma
 
 The ` (incomplete metadata)` suffix marks reduced `/model/info` groups, incomplete matched wildcard expansions, or `/health` groups with deployment details and permanently prevents route-name cache enrichment. It means at least one metadata field is unknown, including cache pricing that the proxy omitted and neither the zero cache-write evidence nor the input-rate rule above resolves; known input/output prices may still be shown alongside the suffix.
 
+### Routing groups
+
+LiteLLM routing groups are a separate concept: a callable model name (`group_name`) that the router load-balances across one or more deployments (its `models` list) using a `routing_strategy`. The proxy lists such a group in `/v1/models` and `/model_group/info`, but never in `/model/info`, so a key whose `/model/info` lists other routes would not see it. After wildcard expansion, discovery queries `/model_group/info` and publishes group names that are not already a `/model/info` route, a paused route, a wildcard route, or an id matched by a wildcard expansion. It never overrides a route that `/model/info` or an expansion already published. The request is best effort: a 401, 403, 404, a malformed body, or a failed request leaves discovery exactly as it was, which is what a restricted virtual key sees on a proxy that does not expose the endpoint. Routing strategy, `routing_strategy_args`, and `model_priorities` do not change what the extension publishes; the proxy applies them when a request arrives.
+
+`/model_group/info` reports metadata merged across the group's deployments and does not expose the member deployments to a restricted key. LiteLLM merges limits with the maximum (`max_input_tokens`, `max_output_tokens`), capabilities with OR (`supports_reasoning`, `supports_vision`), and endpoints as a union, so a merged value can be wider than whatever member answers a request. Discovery applies the values as LiteLLM reports them and warns:
+
+```
+LiteLLM discovery: 1 routing group(s) use merged /model_group/info limits and capabilities; they can be wider than an individual deployment supports: sonnet
+```
+
+- Chat Completions is used unless the merged endpoint list omits `/v1/chat/completions` and includes `/v1/responses`, or the row declares `mode: "responses"` without an endpoint list (older LiteLLM releases omit `supported_endpoints`), in which case it publishes Responses. A row with no usable endpoint, or an unsupported mode such as `embedding`, is withheld.
+- `max_input_tokens` and `max_output_tokens` become the model's context window and output limit. A missing, non-positive, or non-integer value falls back to `LITELLM_DEFAULT_CONTEXT_WINDOW` (`128000` by default) and `16384` tokens.
+- `supports_vision` adds image input; otherwise the model accepts text only.
+- `supports_reasoning` exposes thinking controls only when the row also declares the `reasoning_effort` carrier (in `supported_openai_params`, or through a non-empty `supported_reasoning_efforts`). That list supplies the selectable levels; without it, the standard `minimal`, `low`, `medium`, and `high` levels are exposed and `off`, `xhigh`, and `max` stay unavailable.
+- A price field (input, output, cache read, cache write) is shown only when the merged row's top-level field or every `deployment_pricing` entry declares it; the widest declared rate is used. Any other field remains zero.
+- The name carries the ` (incomplete metadata)` suffix, so route-name catalog enrichment stays disabled.
+
 ### Reasoning controls
 
 Reasoning levels require deployment evidence for the parameter Pi sends: `reasoning_effort` for effort levels or `thinking` for a native thinking switch. Public route names never authorize these controls.
@@ -692,6 +709,7 @@ The development probe runs against minimized snapshots with `npm run probe:proxy
 | `No models available` at startup, gone after a restart | A Pi startup race, not discovery — see [`No models available` at startup](#no-models-available-at-startup) |
 | `/litellm-refresh` reports `refreshed 0 models` | Proxy returned an empty list — check pi's startup log and verify `/model/info`, `/v1/models`, or `/health` responds |
 | `/model/info` returning 401/403/404 or an empty list | Expected behavior with virtual keys — extension falls back to `/v1/models` |
+| A LiteLLM routing group does not appear | The group is not in `/model/info`, and `/model_group/info` was denied (401/403/404) or unreachable for this key, so it could not be added. `/v1/models` still lists the name when `/model/info` itself falls back, but the merged group metadata is only read from `/model_group/info` |
 | Discovery times out | Increase `LITELLM_DISCOVERY_TIMEOUT_MS` or set `LITELLM_OFFLINE=1` to fall back on cached models. Offline mode does not recover a root mismatch, including a different path prefix — see [Model host enforcement](#model-host-enforcement) |
 | A provider shows no models | The base URL is missing, invalid, still the placeholder, or its full root, including any path prefix, differs from the root in the cached catalog. Check stderr and see [Model host enforcement](#model-host-enforcement) |
 | A configured or restored model fails to complete but never leaks the credential | Its `api` is absent from the current provider catalog, so Pi used global API fallback with the credential root pinned. Open `/model` against the active proxy to repopulate the protocol — see [Model host enforcement](#model-host-enforcement) |

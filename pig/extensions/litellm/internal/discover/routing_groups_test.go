@@ -1,0 +1,242 @@
+package discover
+
+// Ports the "discoverModels routing groups via /model_group/info" describe block of
+// tests/discover.test.ts.
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
+)
+
+func modelByID(t *testing.T, models []types.DiscoveredModel, id string) types.DiscoveredModel {
+	t.Helper()
+	for _, model := range models {
+		if model.ID == id {
+			return model
+		}
+	}
+	t.Fatalf("model %q not found in %+v", id, models)
+	return types.DiscoveredModel{}
+}
+
+func TestRoutingGroups_PublishesAGroupThatModelInfoOmits(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"claude-fast","litellm_params":{"model":"anthropic/claude-haiku-4-5"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"claude-fast","mode":"chat","supported_endpoints":["/v1/chat/completions"]}`,
+			`{"model_group":"claude-quality","mode":"chat",`+
+				`"supported_endpoints":["/v1/chat/completions","/v1/completions"],`+
+				`"max_input_tokens":200000,"max_output_tokens":64000,`+
+				`"supports_reasoning":true,"supports_vision":true,`+
+				`"supported_openai_params":["reasoning_effort"],`+
+				`"supported_reasoning_efforts":["low","medium","high"],`+
+				`"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,`+
+				`"deployment_pricing":[`+
+				`{"provider":"anthropic","costs":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,`+
+				`"cache_read_input_token_cost":0.0000003,"cache_creation_input_token_cost":0.00000375}},`+
+				`{"provider":"openai","costs":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,`+
+				`"cache_read_input_token_cost":0.0000001,"cache_creation_input_token_cost":0.000001}}]}`),
+	})
+
+	if len(result.Models) != 2 || result.Models[0].ID != "claude-fast" || result.Models[1].ID != "claude-quality" {
+		t.Fatalf("models = %+v", result.Models)
+	}
+	group := result.Models[1]
+	if group.Name != "claude-quality (incomplete metadata)" || group.API != ai.APIOpenAICompletions ||
+		!group.Reasoning ||
+		len(group.Input) != 2 || group.Input[0] != "text" || group.Input[1] != "image" ||
+		group.ContextWindow != 200_000 || group.MaxTokens != 64_000 ||
+		group.Cost.Input != 3 || group.Cost.Output != 15 ||
+		group.Cost.CacheRead != 0.3 || group.Cost.CacheWrite != 3.75 ||
+		group.Compat == nil || group.Compat.SupportsStore == nil || *group.Compat.SupportsStore ||
+		group.Compat.SupportsReasoningEffort == nil || !*group.Compat.SupportsReasoningEffort {
+		t.Fatalf("model = %+v", group)
+	}
+	level := func(value string) *string { return &value }
+	for name, want := range map[ai.ModelThinkingLevel]*string{
+		ai.ThinkingOff:     nil,
+		ai.ThinkingMinimal: nil,
+		ai.ThinkingLow:     level("low"),
+		ai.ThinkingMedium:  level("medium"),
+		ai.ThinkingHigh:    level("high"),
+		ai.ThinkingXHigh:   nil,
+		ai.ThinkingMax:     nil,
+	} {
+		got, ok := group.ThinkingLevelMap[name]
+		if !ok || (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Fatalf("level %s = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestRoutingGroups_WarnsWhenMergedMetadataIsApplied(t *testing.T) {
+	result, stderr := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"merged-group","mode":"chat","max_input_tokens":200000,"supports_reasoning":true}`),
+	})
+
+	model := modelByID(t, result.Models, "merged-group")
+	if model.ContextWindow != 200_000 || !model.Reasoning {
+		t.Fatalf("model = %+v", model)
+	}
+	joined := fbJoined(stderr)
+	if !strings.Contains(joined, "merged /model_group/info limits and capabilities") ||
+		!strings.Contains(joined, "merged-group") {
+		t.Fatalf("reports = %q", joined)
+	}
+}
+
+func TestRoutingGroups_KeepsExistingRoutesWildcardExpansionsAndPausedRoutesOut(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`,
+			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wildcard","mode":"chat"}}`,
+			`{"model_name":"paused","model_info":{"mode":"chat","blocked":true}}`),
+		"/v1/models": fbData(`{"id":"team/gpt-4o","owned_by":"openai"}`),
+		"/model_group/info": fbData(
+			`{"model_group":"existing","mode":"chat"}`,
+			`{"model_group":"team/gpt-4o","mode":"chat"}`,
+			`{"model_group":"team/*","mode":"chat"}`,
+			`{"model_group":"paused","mode":"chat"}`,
+			`{"model_group":"pooled","mode":"chat"}`),
+	})
+
+	var ids []string
+	for _, model := range result.Models {
+		ids = append(ids, model.ID)
+	}
+	want := []string{"existing", "team/gpt-4o", "pooled"}
+	if len(ids) != len(want) {
+		t.Fatalf("ids = %v", ids)
+	}
+	for index := range want {
+		if ids[index] != want[index] {
+			t.Fatalf("ids = %v", ids)
+		}
+	}
+}
+
+func TestRoutingGroups_PublishesAResponsesOnlyGroupOnResponses(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"gpt-4o","mode":"chat"}`,
+			`{"model_group":"gpt-heavy","mode":"chat","supported_endpoints":["/v1/responses"]}`,
+			`{"model_group":"gpt-mode-only","mode":"responses"}`),
+	})
+
+	if model := modelByID(t, result.Models, "gpt-heavy"); model.API != ai.APIOpenAIResponses || model.Compat != nil {
+		t.Fatalf("model = %+v", model)
+	}
+	// Older LiteLLM releases omit supported_endpoints from /model_group/info; an explicit
+	// responses mode is the same transport evidence the deployment reducer honors.
+	if model := modelByID(t, result.Models, "gpt-mode-only"); model.API != ai.APIOpenAIResponses || model.Compat != nil {
+		t.Fatalf("model = %+v", model)
+	}
+}
+
+func TestRoutingGroups_KeepsIDsExpandedFromAFullyPausedWildcardOut(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`,
+			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"mode":"chat","blocked":true}}`),
+		"/model_group/info": fbData(`{"model_group":"team/gpt-4o","mode":"chat"}`),
+	})
+
+	if len(result.Models) != 1 || result.Models[0].ID != "existing" {
+		t.Fatalf("models = %+v", result.Models)
+	}
+}
+
+func TestRoutingGroups_IgnoresAMalformedModelGroupInfoEnvelope(t *testing.T) {
+	for name, body := range map[string]string{
+		"null data":   `{"data":null}`,
+		"object data": `{"data":{}}`,
+		"null body":   `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info": fbData(
+					`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+				"/model_group/info": fbOK(body),
+			})
+
+			if result.Source != types.SourceModelInfo || len(result.Models) != 1 || result.Models[0].ID != "gpt-4o" {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestRoutingGroups_PropagatesCallerCancellation(t *testing.T) {
+	options, _ := testOptions(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := discoverRoutingGroups(ctx, "http://127.0.0.1:1", "sk-test", options, routingGroupKnown{})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRoutingGroups_WithholdsUnsupportedModesAndGroupsWithNoUsableEndpoint(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"bad-route","litellm_params":{"model":"openai/x"},"model_info":{"mode":"embedding"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"bad-route","mode":"chat"}`,
+			`{"model_group":"team-embed","mode":"embedding"}`,
+			`{"model_group":"team-other","mode":"chat","supported_endpoints":["/v1/embeddings"]}`),
+	})
+
+	if len(result.Models) != 0 || result.Source != types.SourceModelInfo {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestRoutingGroups_LeavesDiscoveryUnchangedWhenDeniedOrUnreachable(t *testing.T) {
+	info := fbData(`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`)
+	denied := fbStatus(403)
+	unreachable := func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
+
+	for name, groupInfo := range map[string]http.HandlerFunc{"denied": denied, "unreachable": unreachable} {
+		t.Run(name, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info":       info,
+				"/model_group/info": groupInfo,
+			})
+
+			if result.Source != types.SourceModelInfo || len(result.Models) != 1 || result.Models[0].ID != "gpt-4o" {
+				t.Fatalf("result = %+v", result)
+			}
+		})
+	}
+}
+
+func TestRoutingGroups_LeavesCachePricingUnknownWhenProvidersDoNotAllDeclareIt(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"gpt-4o","mode":"chat"}`,
+			`{"model_group":"pooled","mode":"chat","deployment_pricing":[`+
+				`{"provider":"openai","costs":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}},`+
+				`{"provider":"anthropic","costs":{"input_cost_per_token":0.000003}}]}`),
+	})
+
+	group := modelByID(t, result.Models, "pooled")
+	if group.Cost.Input != 3 || group.Cost.Output != 0 || group.Cost.CacheRead != 0 || group.Cost.CacheWrite != 0 {
+		t.Fatalf("cost = %+v", group.Cost)
+	}
+}

@@ -9,7 +9,7 @@ import {
   routesOnlyThrough,
 } from "./backend-identity.js";
 import { type DiscoveredClassifierModel, mapFromClassifierModelInfoGroup } from "./classifiers.js";
-import { type DiscoveredImageModel, mapFromImageModelInfoGroup } from "./images.js";
+import { type DiscoveredImageModel, mapFromImageModelInfoGroup, perMillion } from "./images.js";
 import {
   type CatalogResolution,
   catalogResolution,
@@ -36,15 +36,18 @@ import {
   type PublicCatalog,
   type PublicCatalogRecord,
 } from "./public-catalog.js";
-import { intersectThinkingLevelMaps } from "./thinking-levels.js";
+import { intersectThinkingLevelMaps, THINKING_LEVEL_DEFINITIONS } from "./thinking-levels.js";
 import type {
   DiscoveredModel,
   DiscoveredModelFor,
   DiscoveryOptions,
   DiscoveryResult,
   HealthResponse,
+  LiteLLMApi,
   LiteLLMModel,
   LiteLLMModelPolicy,
+  ModelGroupInfoEntry,
+  ModelGroupInfoResponse,
   ModelInfoEntry,
   ModelInfoResponse,
   ModelProtocol,
@@ -781,6 +784,21 @@ function reportUnreadProxyVersion(report: Report, routes: readonly string[]): vo
 
 const reportedIncompatibleModeRoutes = new Set<string>();
 
+const reportedRoutingGroupMetadataRoutes = new Set<string>();
+
+// `/model_group/info` merges limits with max and capabilities with OR. Apply them, but tell the
+// operator that a chosen member may be narrower than the published group.
+function reportRoutingGroupMergedMetadata(report: Report, routes: readonly string[]): void {
+  reportBoundedRoutes(
+    report,
+    reportedRoutingGroupMetadataRoutes,
+    routes,
+    (count) =>
+      `LiteLLM discovery: ${count} routing group(s) use merged /model_group/info limits and capabilities; ` +
+      "they can be wider than an individual deployment supports",
+  );
+}
+
 function reportIncompatibleDeploymentModes(report: Report, routes: readonly string[]): void {
   reportBoundedRoutes(
     report,
@@ -1034,6 +1052,135 @@ function mapFromModelsList(entry: ModelsListEntry): DiscoveredModel | undefined 
 // every deployment is paused. It is no evidence for its route and publishes nothing.
 function isPaused(entry: ModelInfoEntry | undefined): boolean {
   return entry?.model_info?.blocked === true;
+}
+
+// A routing group's callable name is absent from `/model/info`, which lists deployments only.
+// `/model_group/info` merges the member deployments, so its pricing is the group's widest rate
+// and its endpoint list is the union of what any member supports. Neither proves what every
+// member supports, so the group keeps Chat Completions (or Responses when no member offers
+// Chat), no reasoning or vision controls, and the conservative default limits.
+function routingGroupApi(info: ModelGroupInfoEntry): LiteLLMApi | undefined {
+  const mode = normalizedMode(info.mode);
+  if (mode === "unsupported") return undefined;
+  const endpoints = Array.isArray(info.supported_endpoints) ? info.supported_endpoints : undefined;
+  if (endpoints === undefined) return mode === "responses" ? "openai-responses" : "openai-completions";
+  if (endpoints.includes("/v1/chat/completions")) return "openai-completions";
+  return endpoints.includes("/v1/responses") ? "openai-responses" : undefined;
+}
+
+function routingGroupCost(info: ModelGroupInfoEntry, field: string): number {
+  const direct = perMillion((info as Record<string, unknown>)[field]);
+  if (direct !== undefined) return direct;
+  const pricing = Array.isArray(info.deployment_pricing) ? info.deployment_pricing : [];
+  const rates = pricing.map((entry) => perMillion(entry?.costs?.[field]));
+  return pricing.length > 0 && rates.every((rate): rate is number => rate !== undefined) ? Math.max(...rates) : 0;
+}
+
+// `/model_group/info` merges limits with max and capabilities with OR, so these values describe
+// the group as a whole, not whichever member answers a request. They are applied as LiteLLM
+// reports them, and discovery warns about the difference.
+function routingGroupLimit(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function routingGroupReasoningLevels(info: ModelGroupInfoEntry): NonNullable<DiscoveredModel["thinkingLevelMap"]> {
+  const declared = Array.isArray(info.supported_reasoning_efforts)
+    ? new Set(info.supported_reasoning_efforts.filter((effort): effort is string => typeof effort === "string"))
+    : new Set(["minimal", "low", "medium", "high"]);
+  const levels: NonNullable<DiscoveredModel["thinkingLevelMap"]> = {};
+  for (const [level, effort] of THINKING_LEVEL_DEFINITIONS) {
+    levels[level] = declared.has(effort) ? effort : null;
+  }
+  return levels;
+}
+
+function routingGroupCarrier(info: ModelGroupInfoEntry): boolean {
+  const params = Array.isArray(info.supported_openai_params) ? info.supported_openai_params : [];
+  const efforts = Array.isArray(info.supported_reasoning_efforts) ? info.supported_reasoning_efforts : [];
+  return params.includes("reasoning_effort") || efforts.length > 0;
+}
+
+function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | undefined {
+  const id = wireString(info.model_group)?.trim();
+  // A wildcard route is not addressable, and `/model_group/info` may list expanded ids.
+  if (!id || id.includes("*")) return undefined;
+  const api = routingGroupApi(info);
+  if (!api) return undefined;
+  const reasoning = info.supports_reasoning === true;
+  const carrier = reasoning && routingGroupCarrier(info);
+  return {
+    id,
+    // Group metadata is merged, not deployment evidence, so it stays ineligible for route-name
+    // catalog enrichment.
+    name: `${id} (incomplete metadata)`,
+    ...closeSerializerPolicy({
+      api,
+      reasoning,
+      vendorCompat: api === "openai-completions" ? { supportsStore: false } : undefined,
+      semanticCompat: carrier ? { supportsReasoningEffort: true } : undefined,
+      semanticLevels: reasoning ? routingGroupReasoningLevels(info) : undefined,
+      requireChatCarrier: true,
+      allowInferredChatCarrier: false,
+      acceptsResponsesReasoningControl: carrier,
+    }),
+    input: info.supports_vision === true ? ["text", "image"] : ["text"],
+    cost: {
+      input: routingGroupCost(info, "input_cost_per_token"),
+      output: routingGroupCost(info, "output_cost_per_token"),
+      cacheRead: routingGroupCost(info, "cache_read_input_token_cost"),
+      cacheWrite: routingGroupCost(info, "cache_creation_input_token_cost"),
+    },
+    contextWindow: routingGroupLimit(info.max_input_tokens, defaultContextWindow()),
+    maxTokens: routingGroupLimit(info.max_output_tokens, DEFAULT_MAX_TOKENS),
+    api,
+    litellmDiscoveryVersion: LITELLM_DISCOVERY_VERSION,
+  } as DiscoveredModel;
+}
+
+interface RoutingGroupDiscovery {
+  routes: ReadonlySet<string>;
+  pausedRoutes: ReadonlySet<string>;
+  wildcardRoutes: readonly string[];
+  existingIds: ReadonlySet<string>;
+}
+
+// LiteLLM routing groups are callable model names, listed by `/v1/models` and
+// `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
+// `/router/settings`, so member deployments are unavailable; the merged group row is the
+// authority. An unavailable endpoint leaves discovery unchanged.
+async function discoverRoutingGroups(
+  base: string,
+  apiKey: string,
+  options: DiscoveryOptions,
+  known: RoutingGroupDiscovery,
+): Promise<DiscoveredModel[]> {
+  let result: { ok: true; data: ModelGroupInfoResponse } | { ok: false; status: number };
+  try {
+    result = await fetchJson<ModelGroupInfoResponse>(`${base}/model_group/info`, apiKey, options);
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    return [];
+  }
+  if (!result.ok) return [];
+  // The endpoint is best effort: an ingress or error middleware can answer 200 with a body
+  // that is not the documented envelope, and that must not fail the whole discovery.
+  const rows = Array.isArray(result.data?.data) ? result.data.data : [];
+  const models: DiscoveredModel[] = [];
+  for (const row of rows) {
+    const id = wireString(row.model_group)?.trim();
+    if (
+      !id ||
+      known.routes.has(id) ||
+      known.pausedRoutes.has(id) ||
+      known.existingIds.has(id) ||
+      known.wildcardRoutes.some((route) => wildcardMatches(route, id))
+    ) {
+      continue;
+    }
+    const model = mapFromRoutingGroupInfo(row);
+    if (model) models.push(model);
+  }
+  return models;
 }
 
 async function discoverFromHealth(
@@ -1370,7 +1517,15 @@ export async function discoverModels(
   const infoResult = await fetchJson<ModelInfoResponse>(`${base}/model/info`, apiKey, options);
   // An empty `/model/info` list is treated like an unavailable endpoint: some proxies
   // answer 200 with no rows for keys that can still list models through `/v1/models`.
-  const infoEntries = (infoResult.ok ? (infoResult.data.data ?? []) : []).filter((entry) => !isPaused(entry));
+  const rawInfoEntries = infoResult.ok ? (infoResult.data.data ?? []) : [];
+  // A route whose every deployment is paused publishes nothing, including when
+  // `/model_group/info` still lists its name.
+  const pausedRoutes = new Set<string>();
+  for (const entry of rawInfoEntries) {
+    const route = wireString(entry.model_name);
+    if (route && isPaused(entry)) pausedRoutes.add(route);
+  }
+  const infoEntries = rawInfoEntries.filter((entry) => !isPaused(entry));
   if (infoEntries.length > 0) {
     const groups = new Map<string, ModelInfoEntry[]>();
     for (const entry of infoEntries) {
@@ -1490,6 +1645,21 @@ export async function discoverModels(
         models = [...models, ...expanded];
       }
     }
+    // Routing groups are callable model names that `/model/info` omits. Their merged rows are
+    // read last so wildcard ids and exact routes already published keep their own models.
+    const routingGroupModels = await discoverRoutingGroups(base, apiKey, options, {
+      routes: new Set(groups.keys()),
+      pausedRoutes,
+      // A fully paused wildcard publishes nothing, so ids from it stay out even when
+      // `/model_group/info` lists them.
+      wildcardRoutes: [...new Set([...groups.keys(), ...pausedRoutes])].filter((route) => route.includes("*")),
+      existingIds: new Set(models.map((model) => model.id)),
+    });
+    models = [...models, ...routingGroupModels];
+    reportRoutingGroupMergedMetadata(
+      report,
+      routingGroupModels.map((model) => model.id),
+    );
     reportWithheldToolRepair(report, withheldRepairRoutes);
     if (!proxyVersion) reportUnreadProxyVersion(report, versionGatedRoutes);
     models = deduplicateModels(models);
