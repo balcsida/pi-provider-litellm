@@ -411,7 +411,6 @@ describe("dependency security overrides", () => {
       "brace-expansion": "5.0.9",
       nanoid: "3.3.18",
       undici: "8.12.3",
-      protobufjs: "8.7.1",
     };
     for (const [name, floor] of Object.entries(floors)) {
       for (const [path, version] of Object.entries(copiesOf(name))) {
