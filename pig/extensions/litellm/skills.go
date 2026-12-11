@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/protocols"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )

@@ -7,9 +7,9 @@
 - Build output is `dist/`; do not edit generated output by hand or publish it.
 - Git and npm installs load `./src/index.ts` through `package.json` `pi.extensions`.
 - Node support starts at `>=22.19.0`; GitHub workflows currently run Node `26.5.0`.
-- Dev dependencies track Pi `1.0.3` while `peerDependencies` stay `>=0.99.2`. Pi installs packages without resolving
+- Dev dependencies track Pi `1.9.1` and `peerDependencies` are `>=1.9.1`. Pi installs packages without resolving
   peers, so the `VERSION` check at the top of the extension factory enforces that floor (read through a namespace
-  import, so a Pi without `VERSION` still reaches it); raise both together. Use newer Pi APIs only in ways Pi 0.99.2
+  import, so a Pi without `VERSION` still reaches it); raise both together. Use newer Pi APIs only in ways Pi 1.9.1
   ignores or feature-detects, and do not import runtime symbols its `pi-ai` or `pi-coding-agent` lacks.
 - Pi 0.99 persists models of every type in `models-store.json`; `refreshModels` narrows stored models to chat models
   before reading chat-only fields.
@@ -19,10 +19,10 @@
 - `pig/` holds the Go port for PiG (the Go reimplementation of Pi): the factory extension in `pig/extensions/litellm`,
   a mock LiteLLM proxy in `pig/tools/mockproxy`, the PiG package manifest and an example fused Piglet. Read
   `pig/PORTING.md` before touching it; it records the design decisions, the port map, the conventions and the PiG
-  0.9.0 issues that remain (the empty thinking-level crash, the SDK pin PiG ignores, a silent build failure).
+  0.9.5 issues that remain (the empty thinking-level crash, the SDK pin PiG ignores, a silent build failure).
   `pig/README.md` is the user-facing documentation.
-- The Go module depends on `github.com/MichaelKinsy/PiG` and its `extensions/sdk` at the same version as the `pig`
-  binary in use; bump both together.
+- The Go module depends on `github.com/Pi-in-Go/PiG` (`github.com/MichaelKinsy/PiG` up to 0.9.0) and its
+  `extensions/sdk` at the same version as the `pig` binary in use; bump both together.
 - Verify with `go test -race ./...` in `pig/extensions/litellm`, `pig package validate ./pig`, and the live smoke
   against the mock proxy described in `pig/PORTING.md` (`.github/workflows/pig.yml` runs the same steps).
 - Behavior changes to the TypeScript extension need the same change in the Go port, and both test suites stay

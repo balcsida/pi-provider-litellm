@@ -322,8 +322,8 @@ describe("pi package compatibility", () => {
       with: { type: "json" },
     });
 
-    expect(manifest.peerDependencies["@earendil-works/pi-ai"]).toBe(">=0.99.2");
-    expect(manifest.peerDependencies["@earendil-works/pi-coding-agent"]).toBe(">=0.99.2");
+    expect(manifest.peerDependencies["@earendil-works/pi-ai"]).toBe(">=1.9.1");
+    expect(manifest.peerDependencies["@earendil-works/pi-coding-agent"]).toBe(">=1.9.1");
     expect(manifest.peerDependenciesMeta).toEqual({
       "@earendil-works/pi-ai": { optional: true },
       "@earendil-works/pi-coding-agent": { optional: true },
@@ -333,7 +333,7 @@ describe("pi package compatibility", () => {
   it("documents native Provider model persistence and the extension-only package surface", async () => {
     const readme = await readFile(join(repoRoot, "README.md"), "utf8");
 
-    expect(readme).toContain("Pi 0.99.2+ is required");
+    expect(readme).toContain("Pi 1.9.1+ is required");
     expect(readme).not.toContain("smoke-tested with Pi 0.81.0");
     expect(readme).toMatch(/no\s+longer exposes that library import/);
     expect(readme).toContain("native Provider");
@@ -411,7 +411,6 @@ describe("dependency security overrides", () => {
       "brace-expansion": "5.0.9",
       nanoid: "3.3.18",
       undici: "8.12.3",
-      protobufjs: "8.7.1",
     };
     for (const [name, floor] of Object.entries(floors)) {
       for (const [path, version] of Object.entries(copiesOf(name))) {

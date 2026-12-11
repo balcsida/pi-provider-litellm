@@ -108,7 +108,7 @@ export type TestPi = {
 
 export async function loadExtension(
   agentDir: string,
-  { piVersion = "1.0.0" }: { piVersion?: string } = {},
+  { piVersion = "1.9.1" }: { piVersion?: string } = {},
 ): Promise<(pi: TestPi) => Promise<void>> {
   vi.resetModules();
   vi.doMock("@earendil-works/pi-coding-agent", () => ({

@@ -1,6 +1,6 @@
 # pig-provider-litellm
 
-Go port of the [LiteLLM provider extension](https://github.com/balcsida/pi-provider-litellm#readme) for [PiG](https://github.com/MichaelKinsy/PiG). It
+Go port of the [LiteLLM provider extension](https://github.com/balcsida/pi-provider-litellm#readme) for [PiG](https://github.com/Pi-in-Go/PiG). It
 registers the same `litellm` native provider (plus aliases from settings and from the `LITELLM_PROVIDERS`,
 `LITELLM_PROVIDERS_JSON` and `LITELLM_PROVIDER_<NAME>_*` environment variables, as in the root README), discovers
 models from your LiteLLM proxy, and adds LiteLLM MCP, Skill Hub, budget status and Google ADC support.
@@ -62,21 +62,22 @@ limits of every route backed by that model, ahead of the proxy's figure and the 
 catalog; both behave as in the root README. `<providerId>` is the Pi provider whose catalog entry identifies the
 backend (`openai-codex` for a `chatgpt/` deployment), not the LiteLLM provider label.
 
-## Known PiG 0.5.2 issues
+## Known PiG 0.9.5 issues
 
-### Requires PiG 0.5.2 or later
+### Requires PiG 0.9.5 or later
 
-PiG 0.5.x compiles a Go extension against the host's own SDK and ignores the SDK pin in the extension's `go.mod`.
-SDK 0.5.2 changed `ModelRegistry.Find`, so a 0.5.1 host cannot load this extension. When the extension fails to
-build, `--list-models` exits 0 and prints only `No models available`; `-p` and `pig install --validate-only --json`
-report the build error. On stock 0.5.2, `/login litellm` offers the SSO flows.
+PiG 0.9.5 moved its Go module from `github.com/MichaelKinsy/PiG` to `github.com/Pi-in-Go/PiG`, and this extension
+imports the new path. PiG compiles a Go extension against the host's own SDK and ignores the SDK pin in the
+extension's `go.mod`, so PiG 0.9.0 and earlier cannot load it (`has no func Extension() *sdk.Extension factory`);
+keep `pig-provider-litellm` 4.10.0 on those. When the extension fails to build, `--list-models` exits 0 and prints
+only `No models available`; `-p` and `pig install --validate-only --json` report the build error.
 
 ### Reasoning models without an effort carrier crash model selection
 
 When discovery finds a reasoning model but no evidence of a transmissible effort level (for example a Claude route
 served over Chat Completions without `reasoning_effort_levels`), it emits a thinking-level map that denies every
-level, exactly as the TypeScript extension does. PiG 0.5.2 then panics while selecting that model
-(`coding/model.go:175`, `thinkingMaxLevelForEntry` indexes the last element of an empty list), whether through
+level, exactly as the TypeScript extension does. PiG 0.9.5 then panics while selecting that model
+(`coding/model.go:252`, `thinkingMaxLevelForEntry` indexes the last element of an empty list), whether through
 `--model` or `/model`. Pi tolerates the same model. Until PiG guards the empty list, pick a route that declares its
 effort levels, or route the model through the Messages API.
 

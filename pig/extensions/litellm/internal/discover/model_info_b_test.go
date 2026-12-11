@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )
 
