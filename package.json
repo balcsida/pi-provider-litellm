@@ -48,8 +48,8 @@
     "node": ">=22.19.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": ">=0.99.2",
-    "@earendil-works/pi-coding-agent": ">=0.99.2"
+    "@earendil-works/pi-ai": ">=1.9.1",
+    "@earendil-works/pi-coding-agent": ">=1.9.1"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
@@ -69,8 +69,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.4.15",
-    "@earendil-works/pi-ai": "^1.0.3",
-    "@earendil-works/pi-coding-agent": "^1.0.3",
+    "@earendil-works/pi-ai": "^1.9.1",
+    "@earendil-works/pi-coding-agent": "^1.9.1",
     "@kitlangton/terminal-control": "1.2.1",
     "@types/node": "^26.0.0",
     "@typescript/native-preview": "7.0.0-dev.20260707.2",
