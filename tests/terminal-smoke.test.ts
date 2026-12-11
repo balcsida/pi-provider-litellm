@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,10 +14,18 @@ const waitTimeoutMs = 90_000;
 const testTimeoutMs = 6 * waitTimeoutMs;
 let terminal: TerminalControl | undefined;
 
+// Pi 1.9's one-time Radius intro loops until a key is pressed, so the terminal would never settle.
+async function skipRadiusIntro(agentDir: string): Promise<void> {
+  const path = join(agentDir, "settings.json");
+  const settings = await readFile(path, "utf8").then(JSON.parse, () => ({}));
+  await writeFile(path, `${JSON.stringify({ ...settings, radiusIntroShown: true }, null, 2)}\n`);
+}
+
 async function withPi(run: (session: Session) => Promise<void>): Promise<void> {
   const configuredAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
   const agentDir = configuredAgentDir || (await mkdtemp(join(tmpdir(), "pi-litellm-terminal-")));
   try {
+    await skipRadiusIntro(agentDir);
     // Pinned so login always reaches the "reuse the known URL" branch, whatever the shell exports.
     const env = { ...process.env, PI_CODING_AGENT_DIR: agentDir, LITELLM_BASE_URL: smokeBaseUrl };
     await using session = await terminal?.launch({
