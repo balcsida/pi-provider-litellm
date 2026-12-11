@@ -383,13 +383,17 @@ func discoverFromModelInfo(
 	pausedRoutes map[string]bool,
 ) (*types.DiscoveryResult, error) {
 	// Requested now and read after wildcard expansion, so it overlaps the catalog load, the version
-	// probe and /v1/models instead of adding a round trip. The buffered channel lets the request
-	// finish on its own when discovery fails before reading it.
+	// probe and /v1/models instead of adding a round trip. Every return cancels the request and drains
+	// it (deferred calls run last-first), so it never outlives a discovery that fails before reading it.
+	groupCtx, cancelGroups := context.WithCancel(ctx)
+	var groupFetch sync.WaitGroup
+	defer groupFetch.Wait()
+	defer cancelGroups()
 	modelGroupRows := make(chan modelGroupRowsResult, 1)
-	go func() {
-		rows, err := fetchModelGroupRows(ctx, base, apiKey, options)
+	groupFetch.Go(func() {
+		rows, err := fetchModelGroupRows(groupCtx, base, apiKey, options)
 		modelGroupRows <- modelGroupRowsResult{rows, err}
-	}()
+	})
 	var groups orderedGroups[types.ModelInfoEntry]
 	for _, entry := range info.Data {
 		// A route without a readable public name cannot be grouped or addressed.

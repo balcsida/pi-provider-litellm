@@ -359,6 +359,30 @@ func TestRoutingGroups_DoesNotPublishTheA2AAgentsModelGroupInfoLists(t *testing.
 	fbExpectStrings(t, fbIDs(result.Models), "existing", "key-alias")
 }
 
+// Go-only: PORTING.md requires the background request to be cancelled and drained, not left to its timeout.
+func TestRoutingGroups_CancelsTheGroupRequestWhenDiscoveryFailsBeforeReadingIt(t *testing.T) {
+	cancelled := make(chan struct{})
+	base := mockEndpoints(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wildcard","mode":"chat"}}`),
+		"/v1/models": fbDropConnection,
+		"/model_group/info": func(_ http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			close(cancelled)
+		},
+	})
+	options, _ := testOptions(t)
+
+	if _, err := DiscoverModels(context.Background(), base, "sk-test", options); err == nil {
+		t.Fatal("discovery succeeded despite the failed /v1/models request")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("/model_group/info request outlived the failed discovery")
+	}
+}
+
 func TestRoutingGroups_RequestsModelGroupInfoAlongsideWildcardExpansion(t *testing.T) {
 	groupsRequested := make(chan struct{})
 	var once sync.Once
