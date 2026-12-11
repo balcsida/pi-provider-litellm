@@ -16,7 +16,7 @@ import (
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/thinking"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 )
 
 // wildcardSource is a reduced wildcard route with its per-deployment family evidence.

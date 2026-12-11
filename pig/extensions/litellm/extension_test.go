@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/ai"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )
 

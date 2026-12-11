@@ -561,8 +561,9 @@ If your LiteLLM proxy exposes `/claude-code/marketplace.json`, enabled skills ar
 
 ## PiG
 
-A Go port for [PiG](https://github.com/MichaelKinsy/PiG) lives in [`pig/`](pig/README.md). It reads the same
-settings, environment variables and `auth.json` entries; see [pig/README.md](pig/README.md) to install it. A PiG native
+A Go port for [PiG](https://github.com/Pi-in-Go/PiG) lives in [`pig/`](pig/README.md). It reads the same
+settings, environment variables and `auth.json` entries and needs PiG 0.9.5 or later; see [pig/README.md](pig/README.md)
+to install it. A PiG native
 provider cannot yet surface image or classifier models, so the port does not publish image generation or decision
 routes.
 

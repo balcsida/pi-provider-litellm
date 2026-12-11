@@ -3,8 +3,8 @@ package bridge
 import (
 	"context"
 
-	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/ai"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // wrapAuth maps ai.ProviderAuth to sdk.ProviderAuth. Not mappable:

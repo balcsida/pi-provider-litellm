@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/backend"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/catalog"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/modelgroups"

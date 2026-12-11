@@ -19,10 +19,10 @@
 - `pig/` holds the Go port for PiG (the Go reimplementation of Pi): the factory extension in `pig/extensions/litellm`,
   a mock LiteLLM proxy in `pig/tools/mockproxy`, the PiG package manifest and an example fused Piglet. Read
   `pig/PORTING.md` before touching it; it records the design decisions, the port map, the conventions and the PiG
-  0.9.0 issues that remain (the empty thinking-level crash, the SDK pin PiG ignores, a silent build failure).
+  0.9.5 issues that remain (the empty thinking-level crash, the SDK pin PiG ignores, a silent build failure).
   `pig/README.md` is the user-facing documentation.
-- The Go module depends on `github.com/MichaelKinsy/PiG` and its `extensions/sdk` at the same version as the `pig`
-  binary in use; bump both together.
+- The Go module depends on `github.com/Pi-in-Go/PiG` (`github.com/MichaelKinsy/PiG` up to 0.9.0) and its
+  `extensions/sdk` at the same version as the `pig` binary in use; bump both together.
 - Verify with `go test -race ./...` in `pig/extensions/litellm`, `pig package validate ./pig`, and the live smoke
   against the mock proxy described in `pig/PORTING.md` (`.github/workflows/pig.yml` runs the same steps).
 - Behavior changes to the TypeScript extension need the same change in the Go port, and both test suites stay

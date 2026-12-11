@@ -65,7 +65,7 @@ var defaultModels = []ModelInfo{
 	{
 		ModelName: "mock-claude",
 		LiteLLMParams: map[string]interface{}{
-			"model": "anthropic/claude-sonnet-4-5",
+			"model": "anthropic/claude-sonnet-4-6",
 		},
 		CustomLLMProvider: "anthropic",
 		ModelInfo: map[string]interface{}{

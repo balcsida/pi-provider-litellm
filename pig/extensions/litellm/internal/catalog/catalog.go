@@ -15,14 +15,15 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 )
 
 const (
-	ModelsDevURL          = "https://models.dev/api.json"
-	modelsDevCacheTTL     = 28 * 24 * time.Hour
-	defaultTimeout        = 5 * time.Second
-	piAzureLegacyProvider = "azure-openai-responses"
+	ModelsDevURL      = "https://models.dev/api.json"
+	modelsDevCacheTTL = 28 * 24 * time.Hour
+	defaultTimeout    = 5 * time.Second
+	// PiAzureProvider is the Pi catalog's Azure provider id.
+	PiAzureProvider = "azure"
 )
 
 // piModels reads PiG's generated catalog; tests replace it.
@@ -34,14 +35,6 @@ var knownProviders = func() map[string]bool {
 		known[provider] = true
 	}
 	return known
-}()
-
-// PiAzureProvider is the Pi catalog's Azure provider id (Pi 1.0.3 renamed `azure-openai-responses` to `azure`).
-var PiAzureProvider = func() string {
-	if knownProviders["azure"] {
-		return "azure"
-	}
-	return piAzureLegacyProvider
 }()
 
 // Limits are token limits; a nil field is unknown.

@@ -1,7 +1,7 @@
 // Ports src/thinking-levels.ts
 package thinking
 
-import "github.com/MichaelKinsy/PiG/ai"
+import "github.com/Pi-in-Go/PiG/ai"
 
 // Definition is one row of THINKING_LEVEL_DEFINITIONS: Pi level, LiteLLM effort value, support flag.
 type Definition struct {

@@ -13,8 +13,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/MichaelKinsy/PiG/ai"
-	sdk "github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/ai"
+	sdk "github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // definitionNames lists the names of the definitions, in order.

@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/modelgroups"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )
@@ -2658,7 +2658,7 @@ func fbClaudeRow(name, extra, model string) string {
 
 func TestFallbacks_PromptCacheDeclaresLifetimesForUnanimousClaudeEvidenceOnNativeMessages(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-5")),
+		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-6")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"anthropic-messages","promptCache":{"short":300,"long":3600}}`)
@@ -2668,14 +2668,14 @@ func TestFallbacks_PromptCacheDeclaresNoneWhenADeploymentReportsItBillsNoPromptC
 	// A relay can host a Claude generation without prompt caching; the family's documented lifetimes
 	// do not apply to a deployment LiteLLM says has none.
 	messages, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", `,"supports_prompt_caching":false`, "anthropic/claude-sonnet-4-5")),
+		"/model/info": fbData(fbClaudeRow("claude", `,"supports_prompt_caching":false`, "anthropic/claude-sonnet-4-6")),
 	})
 	chat, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"],"supports_prompt_caching":false`,
-			"anthropic/claude-sonnet-4-5")),
+			"anthropic/claude-sonnet-4-6")),
 	})
 	absent, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-5")),
+		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-6")),
 	})
 
 	fbMatch(t, messages.Models[0], `{"api":"anthropic-messages"}`)
@@ -2687,7 +2687,7 @@ func TestFallbacks_PromptCacheDeclaresNoneWhenADeploymentReportsItBillsNoPromptC
 
 func TestFallbacks_PromptCacheDeclaresLifetimesForAClaudeBackedChatCompletionsRoute(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"]`, "anthropic/claude-sonnet-4-5")),
+		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"]`, "anthropic/claude-sonnet-4-6")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"openai-completions","compat":{"cacheControlFormat":"anthropic"},`+
@@ -2697,7 +2697,7 @@ func TestFallbacks_PromptCacheDeclaresLifetimesForAClaudeBackedChatCompletionsRo
 func TestFallbacks_PromptCacheDeclaresNoneForAClaudeBackedRouteOnResponses(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(fbClaudeRow("claude-responses", `,"mode":"responses","supported_endpoints":["/v1/responses"]`,
-			"anthropic/claude-sonnet-4-5")),
+			"anthropic/claude-sonnet-4-6")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"openai-responses"}`)
@@ -2734,7 +2734,7 @@ func TestFallbacks_PromptCacheDeclaresNoneForAnOpenAIBackedRoute(t *testing.T) {
 func TestFallbacks_PromptCacheDeclaresNoneForAGroupMixingClaudeAndOpenAIDeployments(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
-			fbClaudeRow("mixed", `,"id":"a"`, "anthropic/claude-sonnet-4-5"),
+			fbClaudeRow("mixed", `,"id":"a"`, "anthropic/claude-sonnet-4-6"),
 			fbClaudeRow("mixed", `,"id":"b","litellm_provider":"openai"`, "openai/gpt-4o")),
 	})
 

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/MichaelKinsy/PiG/ai"
+	"github.com/Pi-in-Go/PiG/ai"
 )
 
 // decodeTranscript reads Pi's TranscriptContext. PiG's host sends {"messages": [...]} with the

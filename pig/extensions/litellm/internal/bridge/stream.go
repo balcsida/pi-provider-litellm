@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/MichaelKinsy/PiG/ai"
-	"github.com/MichaelKinsy/PiG/extensions/sdk"
+	"github.com/Pi-in-Go/PiG/ai"
+	"github.com/Pi-in-Go/PiG/extensions/sdk"
 )
 
 // callbackKeys are wire option names that name Go func or non-JSON fields of ai.StreamOptions.
