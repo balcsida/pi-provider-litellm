@@ -71,6 +71,10 @@ describe("runSmoke", () => {
     const requests: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      // Routing-group discovery is best effort; this proxy does not expose it.
+      if (url.endsWith("/model_group/info")) {
+        return jsonResponse(200, { data: [] });
+      }
       requests.push(url);
       if (url.endsWith("/model/info")) {
         return jsonResponse(200, {
@@ -197,6 +201,10 @@ describe("runSmoke", () => {
     const requests: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      // Routing-group discovery is best effort; this proxy does not expose it.
+      if (url.endsWith("/model_group/info")) {
+        return jsonResponse(200, { data: [] });
+      }
       requests.push(url);
       if (url.endsWith("/model/info")) {
         return jsonResponse(200, { data: [{ model_name: "claude-route", model_info: { mode: "chat" } }] });
@@ -278,6 +286,10 @@ describe("runSmoke", () => {
     const requests: Array<{ url: string; body?: unknown; headers?: Record<string, string> }> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      // Routing-group discovery is best effort; this proxy does not expose it.
+      if (url.endsWith("/model_group/info")) {
+        return jsonResponse(200, { data: [] });
+      }
       requests.push({
         url,
         body: init?.body ? JSON.parse(String(init.body)) : undefined,
@@ -353,6 +365,10 @@ describe("runSmoke", () => {
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      // Routing-group discovery is best effort; this proxy does not expose it.
+      if (url.endsWith("/model_group/info")) {
+        return jsonResponse(200, { data: [] });
+      }
       requestedUrls.push(url);
       if (url.endsWith("/model/info")) {
         return jsonResponse(200, {
@@ -441,6 +457,10 @@ describe("runSmoke", () => {
     const requestedUrls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
+      // Routing-group discovery is best effort; this proxy does not expose it.
+      if (url.endsWith("/model_group/info")) {
+        return jsonResponse(200, { data: [] });
+      }
       requestedUrls.push(url);
       if (url.endsWith("/model/info")) {
         return jsonResponse(200, {
