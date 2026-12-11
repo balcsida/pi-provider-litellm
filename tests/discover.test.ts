@@ -6380,7 +6380,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
     });
   });
 
-  it("keeps off and the standard levels without a declared effort list and drops reasoning from Chat tool requests", async () => {
+  it("keeps off and the standard levels without a declared effort list", async () => {
     mockEndpoints({
       "/model/info": () =>
         jsonResponse(200, {
@@ -6397,7 +6397,6 @@ describe("discoverModels routing groups via /model_group/info", () => {
               supported_openai_params: ["reasoning_effort", "tools"],
               supported_reasoning_efforts: null,
             },
-            { model_group: "no-carrier", mode: "chat", supports_reasoning: true, supported_openai_params: ["tools"] },
           ],
         }),
     });
@@ -6411,15 +6410,6 @@ describe("discoverModels routing groups via /model_group/info", () => {
     // The same evidence on a `/model/info` deployment offers these levels, and so does the cache.
     expect(getSupportedThinkingLevels(model)).toEqual(["off", "minimal", "low", "medium", "high"]);
     expect(getSupportedThinkingLevels(enrichCachedModel(model))).toEqual(["off", "minimal", "low", "medium", "high"]);
-    // No member is identified, so a GPT-5.5+ member cannot be ruled out.
-    expect(pooled.litellmPolicy).toEqual({
-      normalizeStrictToolMessages: false,
-      normalizeThinkTags: false,
-      suppressReasoningVisibility: false,
-      dropToolReasoning: true,
-    });
-    // Without a carrier no level is sent, so there is no reasoning to drop.
-    expect(result.models.find((candidate) => candidate.id === "no-carrier")).not.toHaveProperty("litellmPolicy");
   });
 
   it("does not publish the A2A agents /model_group/info lists", async () => {
@@ -6965,7 +6955,94 @@ describe("discoverModels proxy version gate", () => {
 
     expect(diagnostics).toEqual([
       "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 route(s) " +
-        `whose transport or off thinking level depends on it keep the conservative fallback: claude-${suffix}, astra-${suffix}`,
+        `whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: claude-${suffix}, astra-${suffix}`,
+    ]);
+  });
+
+  const existingRoute = {
+    model_name: "existing",
+    litellm_params: { model: "openai/gpt-4o" },
+    model_info: { mode: "chat" },
+  };
+  const reasoningGroup = (model_group: string) => ({
+    model_group,
+    mode: "chat",
+    supports_reasoning: true,
+    supported_openai_params: ["reasoning_effort"],
+  });
+  const dropToolReasoning = {
+    normalizeStrictToolMessages: false,
+    normalizeThinkTags: false,
+    suppressReasoningVisibility: false,
+    dropToolReasoning: true,
+  };
+
+  it.each([
+    ["omits the version header", versionReply(), dropToolReasoning],
+    ["predates LiteLLM's GPT-6 Responses bridge", versionReply("1.100.2"), dropToolReasoning],
+    ["bridges GPT-5.4+ and GPT-6 tool requests to Responses", versionReply("1.100.3"), undefined],
+  ])("gates a Chat routing group's tool-request reasoning when the proxy %s", async (_label, reply, policy) => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            reasoningGroup("pooled"),
+            reasoningGroup("pooled-2"),
+            { ...reasoningGroup("responses-only"), supported_endpoints: ["/v1/responses"] },
+            { model_group: "no-carrier", mode: "chat", supports_reasoning: true },
+          ],
+        }),
+      [VERSION_PROBE]: reply,
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+    const policyOf = (id: string) => models.find((model) => model.id === id)?.litellmPolicy;
+
+    // No member is identified, so only the proxy's own bridge rules out a GPT-5.5+ member failing.
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(1);
+    expect(policyOf("pooled")).toEqual(policy);
+    expect(policyOf("pooled-2")).toEqual(policy);
+    // Responses accepts reasoning with tools, and a group without the carrier sends none.
+    expect(policyOf("responses-only")).toBeUndefined();
+    expect(policyOf("no-carrier")).toBeUndefined();
+  });
+
+  it("does not ask for the version when no routing group's reasoning depends on it", async () => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "plain", mode: "chat" },
+            { ...reasoningGroup("responses-only"), supported_endpoints: ["/v1/responses"] },
+          ],
+        }),
+      [VERSION_PROBE]: versionReply("1.100.3"),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
+  });
+
+  it("names a Chat routing group that keeps the drop when the proxy reports no version", async () => {
+    const id = `pooled-${process.pid}-${Date.now()}-${Math.random()}`;
+    const diagnostics: string[] = [];
+    mockEndpoints({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () => jsonResponse(200, { data: [reasoningGroup(id)] }),
+      [VERSION_PROBE]: versionReply(),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", {
+      modelsDev: false,
+      report: (message: string) => diagnostics.push(message),
+    });
+
+    expect(diagnostics.filter((message) => message.includes("no readable version"))).toEqual([
+      "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 route(s) " +
+        `whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: ${id}`,
     ]);
   });
 

@@ -181,7 +181,12 @@ func routingGroupAPI(info *types.ModelGroupInfoEntry) (ai.API, bool) {
 	return "", false
 }
 
-func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry) *types.DiscoveredModel {
+// toolReasoningBridgeFloor: LiteLLM's Chat handler sends an openai or azure GPT-5.4+ request that
+// carries function tools and a reasoning effort through the Responses API, which accepts the pair:
+// GPT-5.4 to 5.x since v1.82.2, GPT-6 since v1.100.3. It recognizes the model by its deployment name.
+var toolReasoningBridgeFloor = proxyversion.Floor{1, 100, 3}
+
+func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry, proxyVersion *proxyversion.Version) *types.DiscoveredModel {
 	if info == nil {
 		return nil
 	}
@@ -247,9 +252,10 @@ func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry) *types.DiscoveredM
 	// Cache restore rebuilds the level map from this flag; without it every Responses
 	// thinking level would come back denied.
 	model.LiteLLMResponsesReasoningControl = api == ai.APIOpenAIResponses && carrier
-	// No member is identified, so a GPT-5.5+ member cannot be ruled out: dropping reasoning from a
-	// Chat tool request only degrades it, while keeping it fails the request on GPT-5.5+.
-	if api == ai.APIOpenAICompletions && carrier {
+	// No member is identified, so a GPT-5.5+ member cannot be ruled out. Below the bridge floor, or
+	// with no readable version, dropping reasoning from a Chat tool request only degrades it, while
+	// keeping it fails the request on GPT-5.5+.
+	if api == ai.APIOpenAICompletions && carrier && !proxyversion.AtLeast(proxyVersion, toolReasoningBridgeFloor) {
 		model.LiteLLMPolicy = &types.LiteLLMModelPolicy{DropToolReasoning: true}
 	}
 	return model
@@ -287,7 +293,7 @@ func fetchModelGroupRows(ctx context.Context, base, apiKey string, options Optio
 // discoverRoutingGroups: LiteLLM routing groups are callable model names listed by `/v1/models`
 // and `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
 // `/router/settings`, so member deployments are unavailable; the merged row is the authority.
-func discoverRoutingGroups(rows []types.ModelGroupInfoEntry, known routingGroupKnown) []types.DiscoveredModel {
+func discoverRoutingGroups(rows []types.ModelGroupInfoEntry, known routingGroupKnown, proxyVersion *proxyversion.Version) []types.DiscoveredModel {
 	var models []types.DiscoveredModel
 	for index := range rows {
 		row := &rows[index]
@@ -300,7 +306,7 @@ func discoverRoutingGroups(rows []types.ModelGroupInfoEntry, known routingGroupK
 			slices.ContainsFunc(known.wildcardRoutes, func(route string) bool { return WildcardMatches(route, id) }) {
 			continue
 		}
-		if model := mapFromRoutingGroupInfo(row); model != nil {
+		if model := mapFromRoutingGroupInfo(row, proxyVersion); model != nil {
 			models = append(models, *model)
 		}
 	}
@@ -572,12 +578,26 @@ func discoverFromModelInfo(
 	if groupRows.err != nil {
 		return nil, groupRows.err
 	}
-	routingGroups := discoverRoutingGroups(groupRows.rows, routingGroupKnown{
+	known := routingGroupKnown{
 		routes:         routes,
 		pausedRoutes:   pausedRoutes,
 		wildcardRoutes: wildcardRouteNames,
 		existingIDs:    existingIDs,
-	})
+	}
+	routingGroups := discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+	// A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
+	// the version like the routes above, and asks for it only when nothing has yet.
+	var bridgeGatedGroups []string
+	for _, model := range routingGroups {
+		if model.LiteLLMPolicy != nil && model.LiteLLMPolicy.DropToolReasoning {
+			bridgeGatedGroups = append(bridgeGatedGroups, model.ID)
+		}
+	}
+	versionGatedRoutes = append(versionGatedRoutes, bridgeGatedGroups...)
+	if !proxyVersionRead && len(bridgeGatedGroups) > 0 {
+		proxyVersion = readProxyVersion()
+		routingGroups = discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+	}
 	models = append(models, routingGroups...)
 	routingGroupIDs := make([]string, 0, len(routingGroups))
 	for _, model := range routingGroups {

@@ -30,6 +30,8 @@ func modelByID(t *testing.T, models []types.DiscoveredModel, id string) types.Di
 
 func TestRoutingGroups_PublishesAGroupThatModelInfoOmits(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		// claude-quality's tool-request reasoning depends on the version.
+		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"claude-fast","litellm_params":{"model":"anthropic/claude-haiku-4-5"},"model_info":{"mode":"chat"}}`),
 		"/model_group/info": fbData(
@@ -186,6 +188,7 @@ func TestRoutingGroups_SkipsANullRowAndKeepsAValidSibling(t *testing.T) {
 
 func TestRoutingGroups_TreatsAnEmptyReasoningEffortListAsNoSelectableLevels(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
 		"/model_group/info": fbData(
@@ -315,14 +318,14 @@ func TestRoutingGroups_PricesAnOmittedCacheRateAtTheEntryInputRate(t *testing.T)
 	}
 }
 
-func TestRoutingGroups_KeepsOffAndStandardLevelsWithoutADeclaredListAndDropsChatToolReasoning(t *testing.T) {
+func TestRoutingGroups_KeepsOffAndStandardLevelsWithoutADeclaredList(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
 		"/model_group/info": fbData(
-			`{"model_group":"pooled","mode":"chat","supported_endpoints":["/v1/chat/completions","/v1/responses"],`+
-				`"supports_reasoning":true,"supported_openai_params":["reasoning_effort","tools"],"supported_reasoning_efforts":null}`,
-			`{"model_group":"no-carrier","mode":"chat","supports_reasoning":true,"supported_openai_params":["tools"]}`),
+			`{"model_group":"pooled","mode":"chat","supported_endpoints":["/v1/chat/completions","/v1/responses"],` +
+				`"supports_reasoning":true,"supported_openai_params":["reasoning_effort","tools"],"supported_reasoning_efforts":null}`),
 	})
 
 	pooled := modelByID(t, result.Models, "pooled")
@@ -341,14 +344,6 @@ func TestRoutingGroups_KeepsOffAndStandardLevelsWithoutADeclaredListAndDropsChat
 	}
 	if got := fbSupportedLevels(EnrichCachedModel(pooled)); !slices.Equal(got, want) {
 		t.Fatalf("cached levels = %v, want %v", got, want)
-	}
-	// No member is identified, so a GPT-5.5+ member cannot be ruled out.
-	if pooled.LiteLLMPolicy == nil || *pooled.LiteLLMPolicy != (types.LiteLLMModelPolicy{DropToolReasoning: true}) {
-		t.Fatalf("policy = %+v", pooled.LiteLLMPolicy)
-	}
-	// Without a carrier no level is sent, so there is no reasoning to drop.
-	if model := modelByID(t, result.Models, "no-carrier"); model.LiteLLMPolicy != nil {
-		t.Fatalf("policy = %+v", model.LiteLLMPolicy)
 	}
 }
 

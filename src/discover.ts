@@ -769,8 +769,9 @@ function reportAmbiguousCatalogAuthority(report: Report, routes: readonly string
 
 const reportedUnreadVersionRoutes = new Set<string>();
 
-// The version decides these routes' transport or off thinking level, and nothing else tells an
-// operator why they stay on the workaround when the proxy does not say which release it is.
+// The version decides these routes' transport, off thinking level or reasoning on tool requests, and
+// nothing else tells an operator why they stay on the workaround when the proxy does not say which
+// release it is.
 function reportUnreadProxyVersion(report: Report, routes: readonly string[]): void {
   reportBoundedRoutes(
     report,
@@ -778,7 +779,7 @@ function reportUnreadProxyVersion(report: Report, routes: readonly string[]): vo
     routes,
     (count) =>
       `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} ` +
-      "route(s) whose transport or off thinking level depends on it keep the conservative fallback",
+      "route(s) whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback",
   );
 }
 
@@ -1113,7 +1114,12 @@ function routingGroupCarrier(info: ModelGroupInfoEntry): boolean {
   return params.includes("reasoning_effort") || efforts.length > 0;
 }
 
-function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | undefined {
+// LiteLLM's Chat handler sends an `openai` or `azure` GPT-5.4+ request that carries function tools and
+// a reasoning effort through the Responses API, which accepts the pair: GPT-5.4 to 5.x since v1.82.2,
+// GPT-6 since v1.100.3. It recognizes the model by its deployment name.
+const TOOL_REASONING_BRIDGE_FLOOR: ProxyVersionFloor = [1, 100, 3];
+
+function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry, proxyVersion?: ProxyVersion): DiscoveredModel | undefined {
   const id = wireString(info.model_group)?.trim();
   // A wildcard route is not addressable, and `/model_group/info` may list expanded ids.
   if (!id || id.includes("*")) return undefined;
@@ -1153,9 +1159,10 @@ function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | u
     // Cache restore rebuilds the level map from this flag; without it every Responses
     // thinking level would come back denied.
     ...(api === "openai-responses" && carrier ? { litellmResponsesReasoningControl: true as const } : {}),
-    // No member is identified, so a GPT-5.5+ member cannot be ruled out: dropping reasoning from a
-    // Chat tool request only degrades it, while keeping it fails the request on GPT-5.5+.
-    ...(api === "openai-completions" && carrier
+    // No member is identified, so a GPT-5.5+ member cannot be ruled out. Below the bridge floor, or
+    // with no readable version, dropping reasoning from a Chat tool request only degrades it, while
+    // keeping it fails the request on GPT-5.5+.
+    ...(api === "openai-completions" && carrier && !proxyVersionAtLeast(proxyVersion, TOOL_REASONING_BRIDGE_FLOOR)
       ? {
           litellmPolicy: {
             normalizeStrictToolMessages: false,
@@ -1194,7 +1201,11 @@ async function fetchModelGroupRows(base: string, apiKey: string, options: Discov
 // `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
 // `/router/settings`, so member deployments are unavailable; the merged group row is the
 // authority.
-function discoverRoutingGroups(rows: readonly unknown[], known: RoutingGroupDiscovery): DiscoveredModel[] {
+function discoverRoutingGroups(
+  rows: readonly unknown[],
+  known: RoutingGroupDiscovery,
+  proxyVersion: ProxyVersion | undefined,
+): DiscoveredModel[] {
   const models: DiscoveredModel[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
@@ -1209,7 +1220,7 @@ function discoverRoutingGroups(rows: readonly unknown[], known: RoutingGroupDisc
     ) {
       continue;
     }
-    const model = mapFromRoutingGroupInfo(info);
+    const model = mapFromRoutingGroupInfo(info, proxyVersion);
     if (model) models.push(model);
   }
   return models;
@@ -1684,14 +1695,26 @@ export async function discoverModels(
     }
     // Routing groups are callable model names that `/model/info` omits. Their merged rows are
     // read last so wildcard ids and exact routes already published keep their own models.
-    const routingGroupModels = discoverRoutingGroups(await modelGroupRows, {
+    const groupRows = await modelGroupRows;
+    const knownRoutes: RoutingGroupDiscovery = {
       routes: new Set(groups.keys()),
       pausedRoutes,
       // A fully paused wildcard publishes nothing, so ids from it stay out even when
       // `/model_group/info` lists them.
       wildcardRoutes: [...new Set([...groups.keys(), ...pausedRoutes])].filter((route) => route.includes("*")),
       existingIds: new Set(models.map((model) => model.id)),
-    });
+    };
+    let routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+    // A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
+    // the version like the routes above, and asks for it only when nothing has yet.
+    const bridgeGatedGroups = routingGroupModels
+      .filter((model) => model.litellmPolicy?.dropToolReasoning)
+      .map((model) => model.id);
+    versionGatedRoutes.push(...bridgeGatedGroups);
+    if (!proxyVersionRead && bridgeGatedGroups.length > 0) {
+      proxyVersion = await readProxyVersion();
+      routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+    }
     models = [...models, ...routingGroupModels];
     reportRoutingGroupMergedMetadata(
       report,

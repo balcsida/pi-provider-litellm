@@ -306,12 +306,13 @@ func reportIncompatibleDeploymentModes(routes []string, options Options) {
 	}, options)
 }
 
-// reportUnreadProxyVersion: the version decides these routes' transport or off thinking level, and nothing
-// else tells an operator why they stay on the workaround when the proxy does not say which release it is.
+// reportUnreadProxyVersion: the version decides these routes' transport, off thinking level or reasoning on
+// tool requests, and nothing else tells an operator why they stay on the workaround when the proxy does not
+// say which release it is.
 func reportUnreadProxyVersion(routes []string, options Options) {
 	reportBoundedRoutes(&reportedUnreadVersionRoutes, unique(routes), func(count int) string {
 		return fmt.Sprintf("LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); %d "+
-			"route(s) whose transport or off thinking level depends on it keep the conservative fallback", count)
+			"route(s) whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback", count)
 	}, options)
 }
 
