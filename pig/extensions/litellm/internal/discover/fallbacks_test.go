@@ -798,7 +798,7 @@ func TestFallbacks_WildcardCombinesOverlappingMetadataConservativelyRegardlessOf
 		})
 
 		fbEqual(t, result.Models, `[{"id":"team/claude-sonnet-4-6","name":"Claude Sonnet 4.6","api":"openai-completions",`+
-			`"litellmDiscoveryVersion":17,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
+			`"litellmDiscoveryVersion":18,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
 			`"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75},`+
 			`"compat":{"supportsStore":false,"cacheControlFormat":"anthropic"}}]`)
 	}
@@ -1336,9 +1336,84 @@ func TestFallbacks_VersionGateWarnsOnceNamingTheDependentRoutesWhenTheProxyCanno
 
 			fbExpectStrings(t, fbVersionLines(stderr),
 				"LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 route(s) "+
-					"whose transport or off thinking level depends on it keep the conservative fallback: claude-opus-5-5, gpt-6-astra\n")
+					"whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: claude-opus-5-5, gpt-6-astra\n")
 		})
 	}
+}
+
+const fbExistingRoute = `{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`
+
+// fbReasoningGroup is the Vitest `reasoningGroup` row, with extra fields appended.
+func fbReasoningGroup(name, extra string) string {
+	return `{"model_group":"` + name + `","mode":"chat","supports_reasoning":true,"supported_openai_params":["reasoning_effort"]` +
+		extra + `}`
+}
+
+func TestFallbacks_VersionGateGatesAChatRoutingGroupsToolRequestReasoning(t *testing.T) {
+	drop := &types.LiteLLMModelPolicy{DropToolReasoning: true}
+	for _, tc := range []struct {
+		label  string
+		probe  http.HandlerFunc
+		policy *types.LiteLLMModelPolicy
+	}{
+		{"omits the version header", fbVersionReply(""), drop},
+		{"predates LiteLLM's GPT-6 Responses bridge", fbVersionReply("1.100.2"), drop},
+		{"bridges GPT-5.4+ and GPT-6 tool requests to Responses", fbVersionReply("1.100.3"), nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+				"/model/info": fbData(fbExistingRoute),
+				"/model_group/info": fbData(
+					fbReasoningGroup("pooled", ""),
+					fbReasoningGroup("pooled-2", ""),
+					fbReasoningGroup("responses-only", `,"supported_endpoints":["/v1/responses"]`),
+					`{"model_group":"no-carrier","mode":"chat","supports_reasoning":true}`),
+				fbVersionProbe: tc.probe,
+			})
+
+			// No member is identified, so only the proxy's own bridge rules out a GPT-5.5+ member failing.
+			if got := fbCount(proxy.Requests(), fbVersionProbe); got != 1 {
+				t.Fatalf("version probes = %d", got)
+			}
+			for _, id := range []string{"pooled", "pooled-2"} {
+				if got := modelByID(t, result.Models, id).LiteLLMPolicy; !reflect.DeepEqual(got, tc.policy) {
+					t.Fatalf("%s policy = %+v, want %+v", id, got, tc.policy)
+				}
+			}
+			// Responses accepts reasoning with tools, and a group without the carrier sends none.
+			for _, id := range []string{"responses-only", "no-carrier"} {
+				if got := modelByID(t, result.Models, id).LiteLLMPolicy; got != nil {
+					t.Fatalf("%s policy = %+v", id, got)
+				}
+			}
+		})
+	}
+}
+
+func TestFallbacks_VersionGateDoesNotAskForTheVersionWhenNoRoutingGroupsReasoningDependsOnIt(t *testing.T) {
+	_, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(fbExistingRoute),
+		"/model_group/info": fbData(
+			`{"model_group":"plain","mode":"chat"}`,
+			fbReasoningGroup("responses-only", `,"supported_endpoints":["/v1/responses"]`)),
+		fbVersionProbe: fbVersionReply("1.100.3"),
+	})
+
+	if got := fbCount(proxy.Requests(), fbVersionProbe); got != 0 {
+		t.Fatalf("version probes = %d", got)
+	}
+}
+
+func TestFallbacks_VersionGateNamesAChatRoutingGroupThatKeepsTheDropWhenTheProxyReportsNoVersion(t *testing.T) {
+	_, stderr := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info":       fbData(fbExistingRoute),
+		"/model_group/info": fbData(fbReasoningGroup("pooled", "")),
+		fbVersionProbe:      fbVersionReply(""),
+	})
+
+	fbExpectStrings(t, fbVersionLines(stderr),
+		"LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 route(s) "+
+			"whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: pooled\n")
 }
 
 func TestFallbacks_VersionGateDoesNotWarnAboutTheVersionWhenTheProxyReportsOne(t *testing.T) {
@@ -1369,7 +1444,7 @@ func TestFallbacks_VersionGateWarnsAboutIDsExpandedFromAnAzureAIWildcardRouteAnd
 	})
 
 	const prefix = "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 route(s) " +
-		"whose transport or off thinking level depends on it keep the conservative fallback: "
+		"whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: "
 	fbExpectStrings(t, fbVersionLines(wildcard), prefix+"foundry/claude-opus-5-5\n")
 	fbExpectStrings(t, fbVersionLines(health), prefix+"gpt-6-astra\n")
 }
@@ -2658,7 +2733,7 @@ func fbClaudeRow(name, extra, model string) string {
 
 func TestFallbacks_PromptCacheDeclaresLifetimesForUnanimousClaudeEvidenceOnNativeMessages(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-6")),
+		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-opus-4-5")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"anthropic-messages","promptCache":{"short":300,"long":3600}}`)
@@ -2668,14 +2743,14 @@ func TestFallbacks_PromptCacheDeclaresNoneWhenADeploymentReportsItBillsNoPromptC
 	// A relay can host a Claude generation without prompt caching; the family's documented lifetimes
 	// do not apply to a deployment LiteLLM says has none.
 	messages, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", `,"supports_prompt_caching":false`, "anthropic/claude-sonnet-4-6")),
+		"/model/info": fbData(fbClaudeRow("claude", `,"supports_prompt_caching":false`, "anthropic/claude-opus-4-5")),
 	})
 	chat, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"],"supports_prompt_caching":false`,
-			"anthropic/claude-sonnet-4-6")),
+			"anthropic/claude-opus-4-5")),
 	})
 	absent, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-sonnet-4-6")),
+		"/model/info": fbData(fbClaudeRow("claude", "", "anthropic/claude-opus-4-5")),
 	})
 
 	fbMatch(t, messages.Models[0], `{"api":"anthropic-messages"}`)
@@ -2687,7 +2762,7 @@ func TestFallbacks_PromptCacheDeclaresNoneWhenADeploymentReportsItBillsNoPromptC
 
 func TestFallbacks_PromptCacheDeclaresLifetimesForAClaudeBackedChatCompletionsRoute(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
-		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"]`, "anthropic/claude-sonnet-4-6")),
+		"/model/info": fbData(fbClaudeRow("claude-chat", `,"supported_endpoints":["/v1/chat/completions"]`, "anthropic/claude-opus-4-5")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"openai-completions","compat":{"cacheControlFormat":"anthropic"},`+
@@ -2697,7 +2772,7 @@ func TestFallbacks_PromptCacheDeclaresLifetimesForAClaudeBackedChatCompletionsRo
 func TestFallbacks_PromptCacheDeclaresNoneForAClaudeBackedRouteOnResponses(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(fbClaudeRow("claude-responses", `,"mode":"responses","supported_endpoints":["/v1/responses"]`,
-			"anthropic/claude-sonnet-4-6")),
+			"anthropic/claude-opus-4-5")),
 	})
 
 	fbMatch(t, result.Models[0], `{"api":"openai-responses"}`)
@@ -2734,7 +2809,7 @@ func TestFallbacks_PromptCacheDeclaresNoneForAnOpenAIBackedRoute(t *testing.T) {
 func TestFallbacks_PromptCacheDeclaresNoneForAGroupMixingClaudeAndOpenAIDeployments(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
-			fbClaudeRow("mixed", `,"id":"a"`, "anthropic/claude-sonnet-4-6"),
+			fbClaudeRow("mixed", `,"id":"a"`, "anthropic/claude-opus-4-5"),
 			fbClaudeRow("mixed", `,"id":"b","litellm_provider":"openai"`, "openai/gpt-4o")),
 	})
 

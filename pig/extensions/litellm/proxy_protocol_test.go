@@ -64,6 +64,11 @@ func newRecordingProxy(t *testing.T, rows string) *recordingProxy {
 			w.Write([]byte(`{"data":[` + rows + `]}`))
 			return
 		}
+		// Routing-group discovery is a best-effort extra request; this proxy does not expose it.
+		if r.URL.Path == "/model_group/info" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		// A current proxy: version-gated transports (azure_ai Responses and Messages) are available.
 		if r.URL.Path == "/v1/responses/resp_version_probe" {
 			w.Header().Set("x-litellm-version", "1.106.6")

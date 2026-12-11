@@ -6000,6 +6000,469 @@ describe("discoverModels wildcard expansion via /v1/models", () => {
   });
 });
 
+describe("discoverModels routing groups via /model_group/info", () => {
+  it("publishes a routing group that /model/info omits", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_name: "claude-fast",
+              litellm_params: { model: "anthropic/claude-haiku-4-5" },
+              model_info: { mode: "chat" },
+            },
+          ],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_group: "claude-fast",
+              mode: "chat",
+              supported_endpoints: ["/v1/chat/completions"],
+            },
+            {
+              model_group: "claude-quality",
+              mode: "chat",
+              supported_endpoints: ["/v1/chat/completions", "/v1/completions"],
+              max_input_tokens: 200_000,
+              max_output_tokens: 64_000,
+              supports_reasoning: true,
+              supports_vision: true,
+              supported_openai_params: ["reasoning_effort"],
+              supported_reasoning_efforts: ["low", "medium", "high"],
+              input_cost_per_token: 3e-6,
+              output_cost_per_token: 15e-6,
+              deployment_pricing: [
+                {
+                  provider: "anthropic",
+                  costs: {
+                    input_cost_per_token: 3e-6,
+                    output_cost_per_token: 15e-6,
+                    cache_read_input_token_cost: 3e-7,
+                    cache_creation_input_token_cost: 3.75e-6,
+                  },
+                },
+                {
+                  provider: "openai",
+                  costs: {
+                    input_cost_per_token: 1e-6,
+                    output_cost_per_token: 2e-6,
+                    cache_read_input_token_cost: 1e-7,
+                    cache_creation_input_token_cost: 1e-6,
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["claude-fast", "claude-quality"]);
+    expect(result.models[1]).toMatchObject({
+      id: "claude-quality",
+      name: "claude-quality (incomplete metadata)",
+      api: "openai-completions",
+      reasoning: true,
+      input: ["text", "image"],
+      cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      contextWindow: 200_000,
+      maxTokens: 64_000,
+      compat: { supportsStore: false, supportsReasoningEffort: true },
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: null,
+        max: null,
+      },
+    });
+  });
+
+  it("warns once when merged group limits and capabilities are applied", async () => {
+    const route = `merged-warning-${process.pid}-${Date.now()}-${Math.random()}`;
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [{ model_group: route, mode: "chat", max_input_tokens: 200_000, supports_reasoning: true }],
+        }),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    const messages = stderr.mock.calls.map(([message]) => String(message));
+    expect(messages.filter((message) => message.includes("merged /model_group/info limits and capabilities"))).toEqual([
+      expect.stringContaining(route),
+    ]);
+    stderr.mockRestore();
+  });
+
+  it("keeps existing routes, wildcard expansions, and paused routes out of the group rows", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } },
+            {
+              model_name: "team/*",
+              litellm_params: { model: "openai/*" },
+              model_info: { id: "wildcard", mode: "chat" },
+            },
+            { model_name: "paused", model_info: { mode: "chat", blocked: true } },
+          ],
+        }),
+      "/v1/models": () => jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }] }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "existing", mode: "chat" },
+            { model_group: "team/gpt-4o", mode: "chat" },
+            { model_group: "team/*", mode: "chat" },
+            { model_group: "paused", mode: "chat" },
+            { model_group: "pooled", mode: "chat" },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing", "team/gpt-4o", "pooled"]);
+  });
+
+  it("publishes a Responses-only group on Responses", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "gpt-4o", mode: "chat" },
+            { model_group: "gpt-heavy", mode: "chat", supported_endpoints: ["/v1/responses"] },
+            { model_group: "gpt-mode-only", mode: "responses" },
+            {
+              model_group: "gpt-response-reasoning",
+              mode: "chat",
+              supported_endpoints: ["/v1/responses"],
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort"],
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models[1]).toMatchObject({ id: "gpt-heavy", api: "openai-responses" });
+    // Older LiteLLM releases omit supported_endpoints from /model_group/info; an explicit
+    // responses mode is the same transport evidence the deployment reducer honors.
+    expect(result.models[2]).toMatchObject({ id: "gpt-mode-only", api: "openai-responses" });
+    // Cache restore rebuilds Responses levels from this flag.
+    expect(result.models[3]).toMatchObject({
+      id: "gpt-response-reasoning",
+      api: "openai-responses",
+      litellmResponsesReasoningControl: true,
+      // No declared effort list: Responses spells off as `none`, as for a deployment.
+      thinkingLevelMap: {
+        off: "none",
+        minimal: "minimal",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: null,
+        max: null,
+      },
+    });
+  });
+
+  it("skips a null group row and keeps a valid sibling", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [null, { model_group: "after-null", mode: "chat" }],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing", "after-null"]);
+  });
+
+  it("treats an empty reasoning effort list as no selectable levels", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_group: "empty-efforts",
+              mode: "chat",
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort"],
+              supported_reasoning_efforts: [],
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+    const model = result.models.find((candidate) => candidate.id === "empty-efforts");
+
+    expect(model).toMatchObject({
+      reasoning: true,
+      compat: { supportsStore: false, supportsReasoningEffort: true },
+      thinkingLevelMap: {
+        off: null,
+        minimal: null,
+        low: null,
+        medium: null,
+        high: null,
+        xhigh: null,
+        max: null,
+      },
+    });
+  });
+
+  it("keeps ids expanded from a fully paused wildcard out", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } },
+            {
+              model_name: "team/*",
+              litellm_params: { model: "openai/*" },
+              model_info: { mode: "chat", blocked: true },
+            },
+          ],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [{ model_group: "team/gpt-4o", mode: "chat" }],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing"]);
+  });
+
+  it("ignores a malformed /model_group/info envelope", async () => {
+    for (const body of [{ data: null }, { data: {} }, null, { data: [null] }]) {
+      mockEndpoints({
+        "/model/info": () =>
+          jsonResponse(200, {
+            data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+          }),
+        "/model_group/info": () => jsonResponse(200, body),
+      });
+
+      await expect(discoverModels("https://litellm.example.com", "sk-test", {})).resolves.toMatchObject({
+        source: "model_info",
+        models: [expect.objectContaining({ id: "gpt-4o" })],
+      });
+    }
+  });
+
+  it("withholds unsupported modes and groups with no usable endpoint", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "bad-route", litellm_params: { model: "openai/x" }, model_info: { mode: "embedding" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "bad-route", mode: "chat" },
+            { model_group: "team-embed", mode: "embedding" },
+            { model_group: "team-other", mode: "chat", supported_endpoints: ["/v1/embeddings"] },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result).toEqual({ source: "model_info", models: [] });
+  });
+
+  it("leaves discovery unchanged when /model_group/info is denied or unreachable", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () => jsonResponse(403, { detail: "denied" }),
+    });
+
+    await expect(discoverModels("https://litellm.example.com", "sk-test", {})).resolves.toMatchObject({
+      source: "model_info",
+      models: [expect.objectContaining({ id: "gpt-4o" })],
+    });
+
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () => {
+        throw new Error("network down");
+      },
+    });
+
+    await expect(discoverModels("https://litellm.example.com", "sk-test", {})).resolves.toMatchObject({
+      source: "model_info",
+      models: [expect.objectContaining({ id: "gpt-4o" })],
+    });
+  });
+
+  it("prices an omitted cache rate at the entry's input rate and leaves a rate no entry can price unknown", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "gpt-4o", mode: "chat" },
+            {
+              model_group: "pooled",
+              mode: "chat",
+              // LiteLLM reports no top-level cache rate; a stray one is not read.
+              cache_read_input_token_cost: 9e-6,
+              deployment_pricing: [
+                {
+                  provider: "openai",
+                  costs: { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6, cache_read_input_token_cost: 1e-7 },
+                },
+                { provider: "anthropic", costs: { input_cost_per_token: 3e-6 } },
+              ],
+            },
+            {
+              model_group: "unpriced",
+              mode: "chat",
+              deployment_pricing: [
+                { provider: "openai", costs: { input_cost_per_token: 1e-6 } },
+                { provider: "anthropic", costs: { output_cost_per_token: 2e-6 } },
+              ],
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    // The anthropic entry omits its cache rates, which LiteLLM bills at its input rate.
+    expect(result.models[1]).toMatchObject({
+      id: "pooled",
+      cost: { input: 3, output: 0, cacheRead: 3, cacheWrite: 3 },
+    });
+    expect(result.models[2]).toMatchObject({
+      id: "unpriced",
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+  });
+
+  it("keeps off and the standard levels without a declared effort list", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_group: "pooled",
+              mode: "chat",
+              supported_endpoints: ["/v1/chat/completions", "/v1/responses"],
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort", "tools"],
+              supported_reasoning_efforts: null,
+            },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+    const pooled = result.models.find((candidate) => candidate.id === "pooled")!;
+    const model = { ...pooled, provider: "litellm", baseUrl: "https://proxy.example.com" };
+
+    expect(pooled.api).toBe("openai-completions");
+    expect(pooled.thinkingLevelMap).toEqual({ xhigh: null, max: null });
+    // The same evidence on a `/model/info` deployment offers these levels, and so does the cache.
+    expect(getSupportedThinkingLevels(model)).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(getSupportedThinkingLevels(enrichCachedModel(model))).toEqual(["off", "minimal", "low", "medium", "high"]);
+  });
+
+  it("does not publish the A2A agents /model_group/info lists", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "a2a/helper", mode: "chat", providers: ["a2a"] },
+            { model_group: "key-alias", mode: "chat", providers: ["openai"] },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing", "key-alias"]);
+  });
+
+  it("requests /model_group/info alongside wildcard expansion rather than after it", async () => {
+    let groupsRequested = false;
+    let groupsRequestedBeforeExpansion: boolean | undefined;
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_name: "team/*",
+              litellm_params: { model: "openai/*" },
+              model_info: { id: "wildcard", mode: "chat" },
+            },
+          ],
+        }),
+      "/v1/models": () => {
+        groupsRequestedBeforeExpansion = groupsRequested;
+        return jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }] });
+      },
+      "/model_group/info": () => {
+        groupsRequested = true;
+        return jsonResponse(200, { data: [{ model_group: "pooled", mode: "chat" }] });
+      },
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(groupsRequestedBeforeExpansion).toBe(true);
+    expect(result.models.map((model) => model.id)).toEqual(["team/gpt-4o", "pooled"]);
+  });
+});
+
 describe("discoverModels proxy version gate", () => {
   const VERSION_PROBE = "/v1/responses/resp_version_probe";
   const azureAiRoute = {
@@ -6017,10 +6480,15 @@ describe("discoverModels proxy version gate", () => {
     const urls: string[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = input instanceof URL ? input.toString() : String(input);
-      urls.push(url);
       for (const [suffix, respond] of Object.entries(routes)) {
-        if (url.endsWith(suffix)) return respond();
+        if (url.endsWith(suffix)) {
+          urls.push(url);
+          return respond();
+        }
       }
+      // Routing-group discovery is a best-effort extra request; an empty group list keeps these
+      // URL contracts focused on the protocol and version requests they test.
+      if (url.endsWith("/model_group/info")) return jsonResponse(200, { data: [] });
       throw new Error(`unexpected URL: ${url}`);
     });
     return urls;
@@ -6487,7 +6955,94 @@ describe("discoverModels proxy version gate", () => {
 
     expect(diagnostics).toEqual([
       "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 2 route(s) " +
-        `whose transport or off thinking level depends on it keep the conservative fallback: claude-${suffix}, astra-${suffix}`,
+        `whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: claude-${suffix}, astra-${suffix}`,
+    ]);
+  });
+
+  const existingRoute = {
+    model_name: "existing",
+    litellm_params: { model: "openai/gpt-4o" },
+    model_info: { mode: "chat" },
+  };
+  const reasoningGroup = (model_group: string) => ({
+    model_group,
+    mode: "chat",
+    supports_reasoning: true,
+    supported_openai_params: ["reasoning_effort"],
+  });
+  const dropToolReasoning = {
+    normalizeStrictToolMessages: false,
+    normalizeThinkTags: false,
+    suppressReasoningVisibility: false,
+    dropToolReasoning: true,
+  };
+
+  it.each([
+    ["omits the version header", versionReply(), dropToolReasoning],
+    ["predates LiteLLM's GPT-6 Responses bridge", versionReply("1.100.2"), dropToolReasoning],
+    ["bridges GPT-5.4+ and GPT-6 tool requests to Responses", versionReply("1.100.3"), undefined],
+  ])("gates a Chat routing group's tool-request reasoning when the proxy %s", async (_label, reply, policy) => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            reasoningGroup("pooled"),
+            reasoningGroup("pooled-2"),
+            { ...reasoningGroup("responses-only"), supported_endpoints: ["/v1/responses"] },
+            { model_group: "no-carrier", mode: "chat", supports_reasoning: true },
+          ],
+        }),
+      [VERSION_PROBE]: reply,
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+    const policyOf = (id: string) => models.find((model) => model.id === id)?.litellmPolicy;
+
+    // No member is identified, so only the proxy's own bridge rules out a GPT-5.5+ member failing.
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(1);
+    expect(policyOf("pooled")).toEqual(policy);
+    expect(policyOf("pooled-2")).toEqual(policy);
+    // Responses accepts reasoning with tools, and a group without the carrier sends none.
+    expect(policyOf("responses-only")).toBeUndefined();
+    expect(policyOf("no-carrier")).toBeUndefined();
+  });
+
+  it("does not ask for the version when no routing group's reasoning depends on it", async () => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "plain", mode: "chat" },
+            { ...reasoningGroup("responses-only"), supported_endpoints: ["/v1/responses"] },
+          ],
+        }),
+      [VERSION_PROBE]: versionReply("1.100.3"),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
+  });
+
+  it("names a Chat routing group that keeps the drop when the proxy reports no version", async () => {
+    const id = `pooled-${process.pid}-${Date.now()}-${Math.random()}`;
+    const diagnostics: string[] = [];
+    mockEndpoints({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/model_group/info": () => jsonResponse(200, { data: [reasoningGroup(id)] }),
+      [VERSION_PROBE]: versionReply(),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", {
+      modelsDev: false,
+      report: (message: string) => diagnostics.push(message),
+    });
+
+    expect(diagnostics.filter((message) => message.includes("no readable version"))).toEqual([
+      "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 route(s) " +
+        `whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback: ${id}`,
     ]);
   });
 
@@ -8112,11 +8667,7 @@ describe("Moonshot transport suppression", () => {
 });
 
 describe("prompt cache lifetimes", () => {
-  const claudeRow = (
-    model_name: string,
-    extra: Record<string, unknown> = {},
-    model = "anthropic/claude-sonnet-4-6",
-  ) => ({
+  const claudeRow = (model_name: string, extra: Record<string, unknown> = {}, model = "anthropic/claude-opus-4-5") => ({
     model_name,
     litellm_params: { model },
     model_info: { mode: "chat", litellm_provider: "anthropic", ...extra },

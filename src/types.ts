@@ -160,6 +160,35 @@ export interface ModelsListResponse {
   data?: ModelsListEntry[];
 }
 
+export interface RoutingGroupPricing {
+  provider?: string;
+  costs?: Record<string, number | null>;
+}
+
+// A `/model_group/info` row merges the deployments behind one callable name: the widest limits
+// and top-level input/output rates, any member's capability flag, the union of endpoints and
+// providers, and the last member's `supported_openai_params`. It names no member model, so it
+// is no backend evidence; LiteLLM reports cache rates only per `deployment_pricing` entry.
+export interface ModelGroupInfoEntry {
+  model_group?: string;
+  providers?: string[] | null;
+  mode?: string | null;
+  supported_endpoints?: string[] | null;
+  max_input_tokens?: number | null;
+  max_output_tokens?: number | null;
+  supports_reasoning?: boolean | null;
+  supports_vision?: boolean | null;
+  supported_openai_params?: string[] | null;
+  supported_reasoning_efforts?: string[] | null;
+  input_cost_per_token?: number | null;
+  output_cost_per_token?: number | null;
+  deployment_pricing?: RoutingGroupPricing[] | null;
+}
+
+export interface ModelGroupInfoResponse {
+  data?: ModelGroupInfoEntry[];
+}
+
 export type AuthFileEntry =
   | { type: "oauth"; access: string; refresh: string; expires: number; baseUrl?: string }
   | { type: "api_key"; key: string };

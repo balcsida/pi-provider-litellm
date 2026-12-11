@@ -61,9 +61,6 @@ func newMockProxy(t *testing.T, routes map[string]http.HandlerFunc) *mockProxy {
 	proxy := &mockProxy{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uri := r.URL.RequestURI()
-		proxy.mu.Lock()
-		proxy.requests = append(proxy.requests, uri)
-		proxy.mu.Unlock()
 		best := ""
 		for suffix := range routes {
 			if strings.HasSuffix(uri, suffix) && len(suffix) > len(best) {
@@ -71,10 +68,19 @@ func newMockProxy(t *testing.T, routes map[string]http.HandlerFunc) *mockProxy {
 			}
 		}
 		if best == "" {
+			// Routing-group discovery is a best-effort extra request; an unconfigured endpoint
+			// answers 404 as an older or restricted proxy would, without entering the request log.
+			if strings.HasSuffix(uri, "/model_group/info") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			t.Errorf("unexpected URL: %s", uri)
 			// Abort the connection so the client sees a network failure, like the rejected fetch.
 			panic(http.ErrAbortHandler)
 		}
+		proxy.mu.Lock()
+		proxy.requests = append(proxy.requests, uri)
+		proxy.mu.Unlock()
 		routes[best](w, r)
 	}))
 	t.Cleanup(server.Close)
@@ -169,6 +175,7 @@ func resetReportedRoutes() {
 		&reportedAmbiguousRoutes,
 		&reportedIncompatibleModeRoutes,
 		&reportedUnreadVersionRoutes,
+		&reportedRoutingGroupMetadata,
 	} {
 		set.reset()
 	}

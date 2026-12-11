@@ -6,6 +6,7 @@ package discover
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/modelgroups"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/protocols"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/proxyversion"
+	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/thinking"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
 )
 
@@ -70,6 +72,247 @@ func isPaused(entry *types.ModelInfoEntry) bool {
 	return entry != nil && entry.ModelInfo != nil && entry.ModelInfo.Blocked != nil && *entry.ModelInfo.Blocked
 }
 
+// perMillionTokens converts a LiteLLM per-token rate to Pi's per-million display rate.
+func perMillionTokens(value *float64) (float64, bool) {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value < 0 {
+		return 0, false
+	}
+	return *value * 1_000_000, true
+}
+
+func routingGroupCost(info *types.ModelGroupInfoEntry, field string) float64 {
+	// The top-level input and output rates are the group's widest; LiteLLM reports no top-level cache rate.
+	var direct *float64
+	switch field {
+	case "input_cost_per_token":
+		direct = info.InputCostPerToken
+	case "output_cost_per_token":
+		direct = info.OutputCostPerToken
+	}
+	if rate, ok := perMillionTokens(direct); ok {
+		return rate
+	}
+	if len(info.DeploymentPricing) == 0 {
+		return 0
+	}
+	// LiteLLM bills a cache rate an entry omits at that entry's input rate (v1.103.0 and later; zero
+	// before, so never an understatement), as inputRateCachePrice prices a `/model/info` deployment.
+	// A group carries no catalog or family evidence that would keep the rate unknown.
+	cache := strings.HasPrefix(field, "cache_")
+	var widest float64
+	for index, pricing := range info.DeploymentPricing {
+		rate, ok := perMillionTokens(pricing.Costs[field])
+		if !ok && cache {
+			rate, ok = perMillionTokens(pricing.Costs["input_cost_per_token"])
+		}
+		if !ok {
+			return 0
+		}
+		if index == 0 || rate > widest {
+			widest = rate
+		}
+	}
+	return widest
+}
+
+// `/model_group/info` merges limits with max and capabilities with OR, so these values describe
+// the group as a whole, not whichever member answers a request. They are applied as LiteLLM
+// reports them, and discovery warns about the difference.
+func routingGroupLimit(value *float64, fallback int) int {
+	if value == nil || math.IsNaN(*value) || math.IsInf(*value, 0) || *value <= 0 ||
+		*value > 1<<53 || math.Trunc(*value) != *value {
+		return fallback
+	}
+	return int(*value)
+}
+
+// routingGroupReasoningLevels: a declared list answers every level, like a deployment's
+// reasoning_effort_levels. Without one (LiteLLM reports none when any member is unknown), off and
+// the standard levels keep Pi's defaults, as for a deployment with no level evidence, and
+// xhigh/max need explicit support.
+func routingGroupReasoningLevels(info *types.ModelGroupInfoEntry) ai.ThinkingLevelMap {
+	if info.SupportedReasoningEfforts == nil {
+		return ai.ThinkingLevelMap{ai.ThinkingXHigh: nil, ai.ThinkingMax: nil}
+	}
+	declared := map[string]bool{}
+	for _, effort := range info.SupportedReasoningEfforts {
+		declared[strings.TrimSpace(effort)] = true
+	}
+	levels := ai.ThinkingLevelMap{}
+	for _, definition := range thinking.Definitions {
+		if declared[definition.Effort] {
+			effort := definition.Effort
+			levels[definition.Level] = &effort
+		} else {
+			levels[definition.Level] = nil
+		}
+	}
+	return levels
+}
+
+// routingGroupCarrier: LiteLLM does not merge supported_openai_params; the row keeps the last
+// member's list, so this carrier evidence speaks for one deployment.
+func routingGroupCarrier(info *types.ModelGroupInfoEntry) bool {
+	return slices.Contains(info.SupportedOpenAIParams, "reasoning_effort") || len(info.SupportedReasoningEfforts) > 0
+}
+
+// routingGroupAPI: `/model_group/info` lists callable names that `/model/info` omits: routing
+// groups, key and team aliases, and team public model names. Each row merges the deployments
+// behind the name, so its endpoint list is the union of what any member supports; Chat
+// Completions, which LiteLLM serves for every chat deployment, stays the transport unless no
+// member offers it.
+func routingGroupAPI(info *types.ModelGroupInfoEntry) (ai.API, bool) {
+	mode := modelgroups.NormalizedMode(info.Mode)
+	if mode == modelgroups.ModeUnsupported {
+		return "", false
+	}
+	if info.SupportedEndpoints == nil {
+		if mode == modelgroups.ModeResponses {
+			return ai.APIOpenAIResponses, true
+		}
+		return ai.APIOpenAICompletions, true
+	}
+	if slices.Contains(info.SupportedEndpoints, "/v1/chat/completions") {
+		return ai.APIOpenAICompletions, true
+	}
+	if slices.Contains(info.SupportedEndpoints, "/v1/responses") {
+		return ai.APIOpenAIResponses, true
+	}
+	return "", false
+}
+
+// toolReasoningBridgeFloor: LiteLLM's Chat handler sends an openai or azure GPT-5.4+ request that
+// carries function tools and a reasoning effort through the Responses API, which accepts the pair:
+// GPT-5.4 to 5.x since v1.82.2, GPT-6 since v1.100.3. It recognizes the model by its deployment name.
+var toolReasoningBridgeFloor = proxyversion.Floor{1, 100, 3}
+
+func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry, proxyVersion *proxyversion.Version) *types.DiscoveredModel {
+	if info == nil {
+		return nil
+	}
+	id, ok := modelgroups.WireString(info.ModelGroup)
+	if !ok {
+		return nil
+	}
+	id = strings.TrimSpace(id)
+	// A wildcard route is not addressable, and `/model_group/info` may list expanded ids.
+	if id == "" || strings.Contains(id, "*") {
+		return nil
+	}
+	// LiteLLM lists the A2A agents a key may call as `a2a/<name>` groups; `/model/info` lists none,
+	// and an agent is not a model Pi can drive.
+	if slices.Contains(info.Providers, "a2a") {
+		return nil
+	}
+	api, ok := routingGroupAPI(info)
+	if !ok {
+		return nil
+	}
+	input := []string{"text"}
+	if info.SupportsVision {
+		input = []string{"text", "image"}
+	}
+	reasoning := info.SupportsReasoning
+	carrier := reasoning && routingGroupCarrier(info)
+	model := &types.DiscoveredModel{
+		ID: id,
+		// Group metadata is merged, not deployment evidence, so it stays ineligible for route-name
+		// catalog enrichment.
+		Name:                    id + " (incomplete metadata)",
+		API:                     api,
+		Input:                   input,
+		Cost:                    ai.ModelCost{Input: routingGroupCost(info, "input_cost_per_token"), Output: routingGroupCost(info, "output_cost_per_token"), CacheRead: routingGroupCost(info, "cache_read_input_token_cost"), CacheWrite: routingGroupCost(info, "cache_creation_input_token_cost")},
+		ContextWindow:           routingGroupLimit(info.MaxInputTokens, modelgroups.DefaultContextWindow()),
+		MaxTokens:               routingGroupLimit(info.MaxOutputTokens, modelgroups.DefaultMaxTokens),
+		LiteLLMDiscoveryVersion: types.DiscoveryVersion,
+	}
+	var vendorCompat *ai.ModelCompat
+	if api == ai.APIOpenAICompletions {
+		vendorCompat = &ai.ModelCompat{SupportsStore: boolPtr(false)}
+	}
+	var semanticCompat *modelgroups.ReasoningCompat
+	if carrier {
+		semanticCompat = &modelgroups.ReasoningCompat{SupportsReasoningEffort: boolPtr(true)}
+	}
+	var semanticLevels ai.ThinkingLevelMap
+	if reasoning {
+		semanticLevels = routingGroupReasoningLevels(info)
+	}
+	policy := modelgroups.CloseSerializerPolicy(modelgroups.CloseSerializerPolicyInput{
+		API:                              types.LiteLLMApi(api),
+		Reasoning:                        reasoning,
+		VendorCompat:                     vendorCompat,
+		SemanticCompat:                   semanticCompat,
+		SemanticLevels:                   semanticLevels,
+		RequireChatCarrier:               true,
+		AllowInferredChatCarrier:         boolPtr(false),
+		AcceptsResponsesReasoningControl: carrier,
+	})
+	model.Reasoning, model.ThinkingLevelMap, model.Compat = policy.Reasoning, policy.ThinkingLevelMap, policy.Compat
+	// Cache restore rebuilds the level map from this flag; without it every Responses
+	// thinking level would come back denied.
+	model.LiteLLMResponsesReasoningControl = api == ai.APIOpenAIResponses && carrier
+	// No member is identified, so a GPT-5.5+ member cannot be ruled out. Below the bridge floor, or
+	// with no readable version, dropping reasoning from a Chat tool request only degrades it, while
+	// keeping it fails the request on GPT-5.5+.
+	if api == ai.APIOpenAICompletions && carrier && !proxyversion.AtLeast(proxyVersion, toolReasoningBridgeFloor) {
+		model.LiteLLMPolicy = &types.LiteLLMModelPolicy{DropToolReasoning: true}
+	}
+	return model
+}
+
+type routingGroupKnown struct {
+	routes         map[string]bool
+	pausedRoutes   map[string]bool
+	wildcardRoutes []string
+	existingIDs    map[string]bool
+}
+
+type modelGroupRowsResult struct {
+	rows []types.ModelGroupInfoEntry
+	err  error
+}
+
+// fetchModelGroupRows: the endpoint is best effort, so a denial, a failed request or a malformed
+// 200 body yields no rows. Only a cancelled discovery fails.
+func fetchModelGroupRows(ctx context.Context, base, apiKey string, options Options) ([]types.ModelGroupInfoEntry, error) {
+	result, err := FetchJSON[types.ModelGroupInfoResponse](ctx, base+"/model_group/info", apiKey, options)
+	if err != nil {
+		// A caller-cancelled discovery must not return a partial catalog as if it succeeded.
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	if !result.OK {
+		return nil, nil
+	}
+	return result.Data.Data, nil
+}
+
+// discoverRoutingGroups: LiteLLM routing groups are callable model names listed by `/v1/models`
+// and `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
+// `/router/settings`, so member deployments are unavailable; the merged row is the authority.
+func discoverRoutingGroups(rows []types.ModelGroupInfoEntry, known routingGroupKnown, proxyVersion *proxyversion.Version) []types.DiscoveredModel {
+	var models []types.DiscoveredModel
+	for index := range rows {
+		row := &rows[index]
+		id, ok := modelgroups.WireString(row.ModelGroup)
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if id == "" || known.routes[id] || known.pausedRoutes[id] || known.existingIDs[id] ||
+			slices.ContainsFunc(known.wildcardRoutes, func(route string) bool { return WildcardMatches(route, id) }) {
+			continue
+		}
+		if model := mapFromRoutingGroupInfo(row, proxyVersion); model != nil {
+			models = append(models, *model)
+		}
+	}
+	return models
+}
+
 // DiscoverModels is discoverModels.
 func DiscoverModels(ctx context.Context, baseURL, apiKey string, options Options) (*types.DiscoveryResult, error) {
 	base, err := protocols.NormalizeBaseURL(baseURL, options.AllowInsecureHTTP)
@@ -83,9 +326,18 @@ func DiscoverModels(ctx context.Context, baseURL, apiKey string, options Options
 	}
 	// An empty /model/info list is treated like an unavailable endpoint: some proxies answer 200
 	// with no rows for keys that can still list models through /v1/models.
+	// A route whose every deployment is paused publishes nothing, including when
+	// `/model_group/info` still lists its name.
+	pausedRoutes := map[string]bool{}
+	for index := range infoResult.Data.Data {
+		entry := &infoResult.Data.Data[index]
+		if route := strings.TrimSpace(entry.ModelName); route != "" && isPaused(entry) {
+			pausedRoutes[route] = true
+		}
+	}
 	infoResult.Data.Data = slices.DeleteFunc(infoResult.Data.Data, func(entry types.ModelInfoEntry) bool { return isPaused(&entry) })
 	if infoResult.OK && len(infoResult.Data.Data) > 0 {
-		return discoverFromModelInfo(ctx, base, apiKey, options, infoResult.Data)
+		return discoverFromModelInfo(ctx, base, apiKey, options, infoResult.Data, pausedRoutes)
 	}
 	if !infoResult.OK && !isMissingOrDenied(infoResult.Status) {
 		return nil, fmt.Errorf("/model/info returned %d", infoResult.Status)
@@ -128,7 +380,20 @@ func discoverFromModelInfo(
 	base, apiKey string,
 	options Options,
 	info types.ModelInfoResponse,
+	pausedRoutes map[string]bool,
 ) (*types.DiscoveryResult, error) {
+	// Requested now and read after wildcard expansion, so it overlaps the catalog load, the version
+	// probe and /v1/models instead of adding a round trip. Every return cancels the request and drains
+	// it (deferred calls run last-first), so it never outlives a discovery that fails before reading it.
+	groupCtx, cancelGroups := context.WithCancel(ctx)
+	var groupFetch sync.WaitGroup
+	defer groupFetch.Wait()
+	defer cancelGroups()
+	modelGroupRows := make(chan modelGroupRowsResult, 1)
+	groupFetch.Go(func() {
+		rows, err := fetchModelGroupRows(groupCtx, base, apiKey, options)
+		modelGroupRows <- modelGroupRowsResult{rows, err}
+	})
 	var groups orderedGroups[types.ModelInfoEntry]
 	for _, entry := range info.Data {
 		// A route without a readable public name cannot be grouped or addressed.
@@ -287,6 +552,62 @@ func discoverFromModelInfo(
 			}
 		}
 	}
+	// Routing groups are callable model names that `/model/info` omits. Their merged rows are
+	// read last so wildcard ids and exact routes already published keep their own models.
+	routes := map[string]bool{}
+	for _, route := range groups.routes {
+		routes[route] = true
+	}
+	wildcardRouteNames := make([]string, 0)
+	seenWildcardRoutes := map[string]bool{}
+	addWildcardRoute := func(route string) {
+		if strings.Contains(route, "*") && !seenWildcardRoutes[route] {
+			seenWildcardRoutes[route] = true
+			wildcardRouteNames = append(wildcardRouteNames, route)
+		}
+	}
+	for _, group := range reducedGroups {
+		addWildcardRoute(group.route)
+	}
+	// A fully paused wildcard publishes nothing, so ids from it stay out even when
+	// `/model_group/info` lists them.
+	for route := range pausedRoutes {
+		addWildcardRoute(route)
+	}
+	existingIDs := map[string]bool{}
+	for _, model := range models {
+		existingIDs[model.ID] = true
+	}
+	groupRows := <-modelGroupRows
+	if groupRows.err != nil {
+		return nil, groupRows.err
+	}
+	known := routingGroupKnown{
+		routes:         routes,
+		pausedRoutes:   pausedRoutes,
+		wildcardRoutes: wildcardRouteNames,
+		existingIDs:    existingIDs,
+	}
+	routingGroups := discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+	// A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
+	// the version like the routes above, and asks for it only when nothing has yet.
+	var bridgeGatedGroups []string
+	for _, model := range routingGroups {
+		if model.LiteLLMPolicy != nil && model.LiteLLMPolicy.DropToolReasoning {
+			bridgeGatedGroups = append(bridgeGatedGroups, model.ID)
+		}
+	}
+	versionGatedRoutes = append(versionGatedRoutes, bridgeGatedGroups...)
+	if !proxyVersionRead && len(bridgeGatedGroups) > 0 {
+		proxyVersion = readProxyVersion()
+		routingGroups = discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+	}
+	models = append(models, routingGroups...)
+	routingGroupIDs := make([]string, 0, len(routingGroups))
+	for _, model := range routingGroups {
+		routingGroupIDs = append(routingGroupIDs, model.ID)
+	}
+	reportRoutingGroupMergedMetadata(routingGroupIDs, options)
 	reportWithheldToolRepair(withheldRepairRoutes.list(), options)
 	if proxyVersion == nil {
 		reportUnreadProxyVersion(versionGatedRoutes, options)

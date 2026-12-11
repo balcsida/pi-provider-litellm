@@ -248,6 +248,7 @@ var (
 	reportedAmbiguousRoutes         reportedSet
 	reportedIncompatibleModeRoutes  reportedSet
 	reportedUnreadVersionRoutes     reportedSet
+	reportedRoutingGroupMetadata    reportedSet
 )
 
 func reportBoundedRoutes(set *reportedSet, routes []string, describe func(count int) string, options Options) {
@@ -291,6 +292,13 @@ func reportAmbiguousCatalogAuthority(routes []string, options Options) {
 	}, options)
 }
 
+func reportRoutingGroupMergedMetadata(routes []string, options Options) {
+	reportBoundedRoutes(&reportedRoutingGroupMetadata, unique(routes), func(count int) string {
+		return fmt.Sprintf("LiteLLM discovery: %d model group(s) use merged /model_group/info limits and capabilities; "+
+			"they can be wider than an individual deployment supports", count)
+	}, options)
+}
+
 func reportIncompatibleDeploymentModes(routes []string, options Options) {
 	reportBoundedRoutes(&reportedIncompatibleModeRoutes, unique(routes), func(count int) string {
 		return fmt.Sprintf("LiteLLM discovery: %d route group(s) mix chat-style and explicitly incompatible deployment modes; "+
@@ -298,12 +306,13 @@ func reportIncompatibleDeploymentModes(routes []string, options Options) {
 	}, options)
 }
 
-// reportUnreadProxyVersion: the version decides these routes' transport or off thinking level, and nothing
-// else tells an operator why they stay on the workaround when the proxy does not say which release it is.
+// reportUnreadProxyVersion: the version decides these routes' transport, off thinking level or reasoning on
+// tool requests, and nothing else tells an operator why they stay on the workaround when the proxy does not
+// say which release it is.
 func reportUnreadProxyVersion(routes []string, options Options) {
 	reportBoundedRoutes(&reportedUnreadVersionRoutes, unique(routes), func(count int) string {
 		return fmt.Sprintf("LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); %d "+
-			"route(s) whose transport or off thinking level depends on it keep the conservative fallback", count)
+			"route(s) whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback", count)
 	}, options)
 }
 
