@@ -49,13 +49,13 @@ const anthropicRoute = {
 };
 
 const budgetThinkingRoute = {
-  model_name: "claude-sonnet-4-5",
+  model_name: "claude-opus-4-5",
   model_info: {
     mode: "chat",
     litellm_provider: "anthropic",
     supports_reasoning: true,
   },
-  litellm_params: { model: "anthropic/claude-sonnet-4-5" },
+  litellm_params: { model: "anthropic/claude-opus-4-5" },
 };
 
 // Decorated backend ids the Anthropic catalog does not list verbatim: a dated release,

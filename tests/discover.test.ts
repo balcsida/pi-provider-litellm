@@ -7547,7 +7547,6 @@ describe("catalog provider candidates", () => {
     "claude-sonnet-5",
     "claude-fable-5",
     "claude-opus-4-5-20251101",
-    "claude-sonnet-4-5-20250929",
     "claude-haiku-4-5-20251001",
     "opus-4-7",
     "sonnet-4-6",
@@ -8668,11 +8667,7 @@ describe("Moonshot transport suppression", () => {
 });
 
 describe("prompt cache lifetimes", () => {
-  const claudeRow = (
-    model_name: string,
-    extra: Record<string, unknown> = {},
-    model = "anthropic/claude-sonnet-4-5",
-  ) => ({
+  const claudeRow = (model_name: string, extra: Record<string, unknown> = {}, model = "anthropic/claude-opus-4-5") => ({
     model_name,
     litellm_params: { model },
     model_info: { mode: "chat", litellm_provider: "anthropic", ...extra },

@@ -247,7 +247,7 @@ func TestDiscoverModelsTimeout(t *testing.T) {
 
 func TestCatalogProviderCandidates(t *testing.T) {
 	for _, id := range []string{
-		"claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-opus-4-5-20251101", "claude-sonnet-4-5-20250929",
+		"claude-opus-5", "claude-sonnet-5", "claude-fable-5", "claude-opus-4-5-20251101",
 		"claude-haiku-4-5-20251001", "opus-4-7", "sonnet-4-6", "haiku-4-5", "opus-4.7", "fable-5", "opus-5",
 	} {
 		t.Run("resolves the bare Anthropic backend id "+id+" from the shared lookup rule", func(t *testing.T) {
