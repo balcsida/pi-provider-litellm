@@ -400,6 +400,13 @@ func main() {
 	var handler http.Handler = mux
 	if *dump {
 		handler = &dumpMiddleware{handler: mux}
+	} else {
+		// Logged per request, not per connection read: net/http's background read of a keep-alive connection
+		// reads one byte at a time, so the request line cannot be parsed from the raw bytes.
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintf(os.Stderr, "%s %s\n", r.Method, r.RequestURI)
+			mux.ServeHTTP(w, r)
+		})
 	}
 	if *latency > 0 {
 		inner := handler
@@ -428,39 +435,5 @@ func main() {
 		server.Close()
 	}()
 
-	if !*dump {
-		wrappedListener := &logListener{Listener: listener}
-		server.Serve(wrappedListener)
-	} else {
-		server.Serve(listener)
-	}
-}
-
-type logListener struct {
-	net.Listener
-}
-
-func (l *logListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return &logConn{Conn: conn}, nil
-}
-
-type logConn struct {
-	net.Conn
-}
-
-func (c *logConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 && len(p) > 0 {
-		if bytes := p[:n]; bytes[0] >= 'A' && bytes[0] <= 'Z' {
-			parts := strings.Fields(string(bytes[:100]))
-			if len(parts) >= 2 {
-				fmt.Fprintf(os.Stderr, "%s %s\n", parts[0], parts[1])
-			}
-		}
-	}
-	return n, err
+	server.Serve(listener)
 }
