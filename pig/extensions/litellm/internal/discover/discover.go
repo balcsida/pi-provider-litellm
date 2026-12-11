@@ -81,16 +81,13 @@ func perMillionTokens(value *float64) (float64, bool) {
 }
 
 func routingGroupCost(info *types.ModelGroupInfoEntry, field string) float64 {
+	// The top-level input and output rates are the group's widest; LiteLLM reports no top-level cache rate.
 	var direct *float64
 	switch field {
 	case "input_cost_per_token":
 		direct = info.InputCostPerToken
 	case "output_cost_per_token":
 		direct = info.OutputCostPerToken
-	case "cache_read_input_token_cost":
-		direct = info.CacheReadInputTokenCost
-	case "cache_creation_input_token_cost":
-		direct = info.CacheCreationInputTokenCost
 	}
 	if rate, ok := perMillionTokens(direct); ok {
 		return rate
@@ -98,9 +95,16 @@ func routingGroupCost(info *types.ModelGroupInfoEntry, field string) float64 {
 	if len(info.DeploymentPricing) == 0 {
 		return 0
 	}
+	// LiteLLM bills a cache rate an entry omits at that entry's input rate (v1.103.0 and later; zero
+	// before, so never an understatement), as inputRateCachePrice prices a `/model/info` deployment.
+	// A group carries no catalog or family evidence that would keep the rate unknown.
+	cache := strings.HasPrefix(field, "cache_")
 	var widest float64
 	for index, pricing := range info.DeploymentPricing {
 		rate, ok := perMillionTokens(pricing.Costs[field])
+		if !ok && cache {
+			rate, ok = perMillionTokens(pricing.Costs["input_cost_per_token"])
+		}
 		if !ok {
 			return 0
 		}
@@ -122,16 +126,17 @@ func routingGroupLimit(value *float64, fallback int) int {
 	return int(*value)
 }
 
+// routingGroupReasoningLevels: a declared list answers every level, like a deployment's
+// reasoning_effort_levels. Without one (LiteLLM reports none when any member is unknown), off and
+// the standard levels keep Pi's defaults, as for a deployment with no level evidence, and
+// xhigh/max need explicit support.
 func routingGroupReasoningLevels(info *types.ModelGroupInfoEntry) ai.ThinkingLevelMap {
+	if info.SupportedReasoningEfforts == nil {
+		return ai.ThinkingLevelMap{ai.ThinkingXHigh: nil, ai.ThinkingMax: nil}
+	}
 	declared := map[string]bool{}
-	if info.SupportedReasoningEfforts != nil {
-		for _, effort := range info.SupportedReasoningEfforts {
-			declared[strings.TrimSpace(effort)] = true
-		}
-	} else {
-		for _, effort := range []string{"minimal", "low", "medium", "high"} {
-			declared[effort] = true
-		}
+	for _, effort := range info.SupportedReasoningEfforts {
+		declared[strings.TrimSpace(effort)] = true
 	}
 	levels := ai.ThinkingLevelMap{}
 	for _, definition := range thinking.Definitions {
@@ -145,12 +150,17 @@ func routingGroupReasoningLevels(info *types.ModelGroupInfoEntry) ai.ThinkingLev
 	return levels
 }
 
+// routingGroupCarrier: LiteLLM does not merge supported_openai_params; the row keeps the last
+// member's list, so this carrier evidence speaks for one deployment.
 func routingGroupCarrier(info *types.ModelGroupInfoEntry) bool {
 	return slices.Contains(info.SupportedOpenAIParams, "reasoning_effort") || len(info.SupportedReasoningEfforts) > 0
 }
 
-// routingGroupAPI: a group's endpoint list is the union of its members', so Chat Completions is
-// the conservative transport. Responses is chosen only when no member offers Chat at all.
+// routingGroupAPI: `/model_group/info` lists callable names that `/model/info` omits: routing
+// groups, key and team aliases, and team public model names. Each row merges the deployments
+// behind the name, so its endpoint list is the union of what any member supports; Chat
+// Completions, which LiteLLM serves for every chat deployment, stays the transport unless no
+// member offers it.
 func routingGroupAPI(info *types.ModelGroupInfoEntry) (ai.API, bool) {
 	mode := modelgroups.NormalizedMode(info.Mode)
 	if mode == modelgroups.ModeUnsupported {
@@ -182,6 +192,11 @@ func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry) *types.DiscoveredM
 	id = strings.TrimSpace(id)
 	// A wildcard route is not addressable, and `/model_group/info` may list expanded ids.
 	if id == "" || strings.Contains(id, "*") {
+		return nil
+	}
+	// LiteLLM lists the A2A agents a key may call as `a2a/<name>` groups; `/model/info` lists none,
+	// and an agent is not a model Pi can drive.
+	if slices.Contains(info.Providers, "a2a") {
 		return nil
 	}
 	api, ok := routingGroupAPI(info)
@@ -232,6 +247,11 @@ func mapFromRoutingGroupInfo(info *types.ModelGroupInfoEntry) *types.DiscoveredM
 	// Cache restore rebuilds the level map from this flag; without it every Responses
 	// thinking level would come back denied.
 	model.LiteLLMResponsesReasoningControl = api == ai.APIOpenAIResponses && carrier
+	// No member is identified, so a GPT-5.5+ member cannot be ruled out: dropping reasoning from a
+	// Chat tool request only degrades it, while keeping it fails the request on GPT-5.5+.
+	if api == ai.APIOpenAICompletions && carrier {
+		model.LiteLLMPolicy = &types.LiteLLMModelPolicy{DropToolReasoning: true}
+	}
 	return model
 }
 
@@ -242,15 +262,17 @@ type routingGroupKnown struct {
 	existingIDs    map[string]bool
 }
 
-// discoverRoutingGroups: LiteLLM routing groups are callable model names listed by `/v1/models`
-// and `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
-// `/router/settings`, so member deployments are unavailable; the merged row is the authority. An
-// unavailable endpoint leaves discovery unchanged.
-func discoverRoutingGroups(ctx context.Context, base, apiKey string, options Options, known routingGroupKnown) ([]types.DiscoveredModel, error) {
+type modelGroupRowsResult struct {
+	rows []types.ModelGroupInfoEntry
+	err  error
+}
+
+// fetchModelGroupRows: the endpoint is best effort, so a denial, a failed request or a malformed
+// 200 body yields no rows. Only a cancelled discovery fails.
+func fetchModelGroupRows(ctx context.Context, base, apiKey string, options Options) ([]types.ModelGroupInfoEntry, error) {
 	result, err := FetchJSON[types.ModelGroupInfoResponse](ctx, base+"/model_group/info", apiKey, options)
 	if err != nil {
-		// The endpoint is best effort, but a caller-cancelled discovery must not return a
-		// partial catalog as if it succeeded.
+		// A caller-cancelled discovery must not return a partial catalog as if it succeeded.
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -259,9 +281,16 @@ func discoverRoutingGroups(ctx context.Context, base, apiKey string, options Opt
 	if !result.OK {
 		return nil, nil
 	}
+	return result.Data.Data, nil
+}
+
+// discoverRoutingGroups: LiteLLM routing groups are callable model names listed by `/v1/models`
+// and `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
+// `/router/settings`, so member deployments are unavailable; the merged row is the authority.
+func discoverRoutingGroups(rows []types.ModelGroupInfoEntry, known routingGroupKnown) []types.DiscoveredModel {
 	var models []types.DiscoveredModel
-	for index := range result.Data.Data {
-		row := &result.Data.Data[index]
+	for index := range rows {
+		row := &rows[index]
 		id, ok := modelgroups.WireString(row.ModelGroup)
 		if !ok {
 			continue
@@ -275,7 +304,7 @@ func discoverRoutingGroups(ctx context.Context, base, apiKey string, options Opt
 			models = append(models, *model)
 		}
 	}
-	return models, nil
+	return models
 }
 
 // DiscoverModels is discoverModels.
@@ -347,6 +376,14 @@ func discoverFromModelInfo(
 	info types.ModelInfoResponse,
 	pausedRoutes map[string]bool,
 ) (*types.DiscoveryResult, error) {
+	// Requested now and read after wildcard expansion, so it overlaps the catalog load, the version
+	// probe and /v1/models instead of adding a round trip. The buffered channel lets the request
+	// finish on its own when discovery fails before reading it.
+	modelGroupRows := make(chan modelGroupRowsResult, 1)
+	go func() {
+		rows, err := fetchModelGroupRows(ctx, base, apiKey, options)
+		modelGroupRows <- modelGroupRowsResult{rows, err}
+	}()
 	var groups orderedGroups[types.ModelInfoEntry]
 	for _, entry := range info.Data {
 		// A route without a readable public name cannot be grouped or addressed.
@@ -531,15 +568,16 @@ func discoverFromModelInfo(
 	for _, model := range models {
 		existingIDs[model.ID] = true
 	}
-	routingGroups, err := discoverRoutingGroups(ctx, base, apiKey, options, routingGroupKnown{
+	groupRows := <-modelGroupRows
+	if groupRows.err != nil {
+		return nil, groupRows.err
+	}
+	routingGroups := discoverRoutingGroups(groupRows.rows, routingGroupKnown{
 		routes:         routes,
 		pausedRoutes:   pausedRoutes,
 		wildcardRoutes: wildcardRouteNames,
 		existingIDs:    existingIDs,
 	})
-	if err != nil {
-		return nil, err
-	}
 	models = append(models, routingGroups...)
 	routingGroupIDs := make([]string, 0, len(routingGroups))
 	for _, model := range routingGroups {

@@ -6172,8 +6172,9 @@ describe("discoverModels routing groups via /model_group/info", () => {
       id: "gpt-response-reasoning",
       api: "openai-responses",
       litellmResponsesReasoningControl: true,
+      // No declared effort list: Responses spells off as `none`, as for a deployment.
       thinkingLevelMap: {
-        off: null,
+        off: "none",
         minimal: "minimal",
         low: "low",
         medium: "medium",
@@ -6331,7 +6332,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
     });
   });
 
-  it("leaves cache pricing unknown when a group's providers do not all declare it", async () => {
+  it("prices an omitted cache rate at the entry's input rate and leaves a rate no entry can price unknown", async () => {
     mockEndpoints({
       "/model/info": () =>
         jsonResponse(200, {
@@ -6344,9 +6345,22 @@ describe("discoverModels routing groups via /model_group/info", () => {
             {
               model_group: "pooled",
               mode: "chat",
+              // LiteLLM reports no top-level cache rate; a stray one is not read.
+              cache_read_input_token_cost: 9e-6,
               deployment_pricing: [
-                { provider: "openai", costs: { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6 } },
+                {
+                  provider: "openai",
+                  costs: { input_cost_per_token: 1e-6, output_cost_per_token: 2e-6, cache_read_input_token_cost: 1e-7 },
+                },
                 { provider: "anthropic", costs: { input_cost_per_token: 3e-6 } },
+              ],
+            },
+            {
+              model_group: "unpriced",
+              mode: "chat",
+              deployment_pricing: [
+                { provider: "openai", costs: { input_cost_per_token: 1e-6 } },
+                { provider: "anthropic", costs: { output_cost_per_token: 2e-6 } },
               ],
             },
           ],
@@ -6355,10 +6369,107 @@ describe("discoverModels routing groups via /model_group/info", () => {
 
     const result = await discoverModels("https://litellm.example.com", "sk-test", {});
 
+    // The anthropic entry omits its cache rates, which LiteLLM bills at its input rate.
     expect(result.models[1]).toMatchObject({
       id: "pooled",
-      cost: { input: 3, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: { input: 3, output: 0, cacheRead: 3, cacheWrite: 3 },
     });
+    expect(result.models[2]).toMatchObject({
+      id: "unpriced",
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    });
+  });
+
+  it("keeps off and the standard levels without a declared effort list and drops reasoning from Chat tool requests", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_group: "pooled",
+              mode: "chat",
+              supported_endpoints: ["/v1/chat/completions", "/v1/responses"],
+              supports_reasoning: true,
+              supported_openai_params: ["reasoning_effort", "tools"],
+              supported_reasoning_efforts: null,
+            },
+            { model_group: "no-carrier", mode: "chat", supports_reasoning: true, supported_openai_params: ["tools"] },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+    const pooled = result.models.find((candidate) => candidate.id === "pooled")!;
+    const model = { ...pooled, provider: "litellm", baseUrl: "https://proxy.example.com" };
+
+    expect(pooled.api).toBe("openai-completions");
+    expect(pooled.thinkingLevelMap).toEqual({ xhigh: null, max: null });
+    // The same evidence on a `/model/info` deployment offers these levels, and so does the cache.
+    expect(getSupportedThinkingLevels(model)).toEqual(["off", "minimal", "low", "medium", "high"]);
+    expect(getSupportedThinkingLevels(enrichCachedModel(model))).toEqual(["off", "minimal", "low", "medium", "high"]);
+    // No member is identified, so a GPT-5.5+ member cannot be ruled out.
+    expect(pooled.litellmPolicy).toEqual({
+      normalizeStrictToolMessages: false,
+      normalizeThinkTags: false,
+      suppressReasoningVisibility: false,
+      dropToolReasoning: true,
+    });
+    // Without a carrier no level is sent, so there is no reasoning to drop.
+    expect(result.models.find((candidate) => candidate.id === "no-carrier")).not.toHaveProperty("litellmPolicy");
+  });
+
+  it("does not publish the A2A agents /model_group/info lists", async () => {
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "a2a/helper", mode: "chat", providers: ["a2a"] },
+            { model_group: "key-alias", mode: "chat", providers: ["openai"] },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["existing", "key-alias"]);
+  });
+
+  it("requests /model_group/info alongside wildcard expansion rather than after it", async () => {
+    let groupsRequested = false;
+    let groupsRequestedBeforeExpansion: boolean | undefined;
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [
+            {
+              model_name: "team/*",
+              litellm_params: { model: "openai/*" },
+              model_info: { id: "wildcard", mode: "chat" },
+            },
+          ],
+        }),
+      "/v1/models": () => {
+        groupsRequestedBeforeExpansion = groupsRequested;
+        return jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }] });
+      },
+      "/model_group/info": () => {
+        groupsRequested = true;
+        return jsonResponse(200, { data: [{ model_group: "pooled", mode: "chat" }] });
+      },
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(groupsRequestedBeforeExpansion).toBe(true);
+    expect(result.models.map((model) => model.id)).toEqual(["team/gpt-4o", "pooled"]);
   });
 });
 

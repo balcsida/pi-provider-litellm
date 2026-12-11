@@ -794,7 +794,7 @@ function reportRoutingGroupMergedMetadata(report: Report, routes: readonly strin
     reportedRoutingGroupMetadataRoutes,
     routes,
     (count) =>
-      `LiteLLM discovery: ${count} routing group(s) use merged /model_group/info limits and capabilities; ` +
+      `LiteLLM discovery: ${count} model group(s) use merged /model_group/info limits and capabilities; ` +
       "they can be wider than an individual deployment supports",
   );
 }
@@ -1054,11 +1054,10 @@ function isPaused(entry: ModelInfoEntry | undefined): boolean {
   return entry?.model_info?.blocked === true;
 }
 
-// A routing group's callable name is absent from `/model/info`, which lists deployments only.
-// `/model_group/info` merges the member deployments, so its pricing is the group's widest rate
-// and its endpoint list is the union of what any member supports. Neither proves what every
-// member supports, so the group keeps Chat Completions (or Responses when no member offers
-// Chat), no reasoning or vision controls, and the conservative default limits.
+// `/model_group/info` lists callable names that `/model/info` omits: routing groups, key and team
+// aliases, and team public model names. Each row merges the deployments behind the name, so its
+// endpoint list is the union of what any member supports; Chat Completions, which LiteLLM serves
+// for every chat deployment, stays the transport unless no member offers it.
 function routingGroupApi(info: ModelGroupInfoEntry): LiteLLMApi | undefined {
   const mode = normalizedMode(info.mode);
   if (mode === "unsupported") return undefined;
@@ -1069,10 +1068,18 @@ function routingGroupApi(info: ModelGroupInfoEntry): LiteLLMApi | undefined {
 }
 
 function routingGroupCost(info: ModelGroupInfoEntry, field: string): number {
-  const direct = perMillion((info as Record<string, unknown>)[field]);
+  // The top-level input and output rates are the group's widest; LiteLLM reports no top-level cache rate.
+  const cache = field.startsWith("cache_");
+  const direct = cache ? undefined : perMillion((info as Record<string, unknown>)[field]);
   if (direct !== undefined) return direct;
   const pricing = Array.isArray(info.deployment_pricing) ? info.deployment_pricing : [];
-  const rates = pricing.map((entry) => perMillion(entry?.costs?.[field]));
+  // LiteLLM bills a cache rate an entry omits at that entry's input rate (v1.103.0 and later; zero
+  // before, so never an understatement), as `inputRateCachePrice` prices a `/model/info` deployment.
+  // A group carries no catalog or family evidence that would keep the rate unknown.
+  const rates = pricing.map(
+    (entry) =>
+      perMillion(entry?.costs?.[field]) ?? (cache ? perMillion(entry?.costs?.input_cost_per_token) : undefined),
+  );
   return pricing.length > 0 && rates.every((rate): rate is number => rate !== undefined) ? Math.max(...rates) : 0;
 }
 
@@ -1083,10 +1090,14 @@ function routingGroupLimit(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
+// A declared list answers every level, like a deployment's `reasoning_effort_levels`. Without one
+// (LiteLLM reports none when any member is unknown), `off` and the standard levels keep Pi's
+// defaults, as for a deployment with no level evidence, and `xhigh`/`max` need explicit support.
 function routingGroupReasoningLevels(info: ModelGroupInfoEntry): NonNullable<DiscoveredModel["thinkingLevelMap"]> {
-  const declared = Array.isArray(info.supported_reasoning_efforts)
-    ? new Set(info.supported_reasoning_efforts.filter((effort): effort is string => typeof effort === "string"))
-    : new Set(["minimal", "low", "medium", "high"]);
+  if (!Array.isArray(info.supported_reasoning_efforts)) return { xhigh: null, max: null };
+  const declared = new Set(
+    info.supported_reasoning_efforts.filter((effort): effort is string => typeof effort === "string"),
+  );
   const levels: NonNullable<DiscoveredModel["thinkingLevelMap"]> = {};
   for (const [level, effort] of THINKING_LEVEL_DEFINITIONS) {
     levels[level] = declared.has(effort) ? effort : null;
@@ -1094,6 +1105,8 @@ function routingGroupReasoningLevels(info: ModelGroupInfoEntry): NonNullable<Dis
   return levels;
 }
 
+// LiteLLM does not merge `supported_openai_params`: the row keeps the last member's list, so this
+// carrier evidence speaks for one deployment.
 function routingGroupCarrier(info: ModelGroupInfoEntry): boolean {
   const params = Array.isArray(info.supported_openai_params) ? info.supported_openai_params : [];
   const efforts = Array.isArray(info.supported_reasoning_efforts) ? info.supported_reasoning_efforts : [];
@@ -1104,6 +1117,9 @@ function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | u
   const id = wireString(info.model_group)?.trim();
   // A wildcard route is not addressable, and `/model_group/info` may list expanded ids.
   if (!id || id.includes("*")) return undefined;
+  // LiteLLM lists the A2A agents a key may call as `a2a/<name>` groups; `/model/info` lists none,
+  // and an agent is not a model Pi can drive.
+  if (Array.isArray(info.providers) && info.providers.includes("a2a")) return undefined;
   const api = routingGroupApi(info);
   if (!api) return undefined;
   const reasoning = info.supports_reasoning === true;
@@ -1137,6 +1153,18 @@ function mapFromRoutingGroupInfo(info: ModelGroupInfoEntry): DiscoveredModel | u
     // Cache restore rebuilds the level map from this flag; without it every Responses
     // thinking level would come back denied.
     ...(api === "openai-responses" && carrier ? { litellmResponsesReasoningControl: true as const } : {}),
+    // No member is identified, so a GPT-5.5+ member cannot be ruled out: dropping reasoning from a
+    // Chat tool request only degrades it, while keeping it fails the request on GPT-5.5+.
+    ...(api === "openai-completions" && carrier
+      ? {
+          litellmPolicy: {
+            normalizeStrictToolMessages: false,
+            normalizeThinkTags: false,
+            suppressReasoningVisibility: false,
+            dropToolReasoning: true,
+          },
+        }
+      : {}),
   } as DiscoveredModel;
 }
 
@@ -1147,16 +1175,10 @@ interface RoutingGroupDiscovery {
   existingIds: ReadonlySet<string>;
 }
 
-// LiteLLM routing groups are callable model names, listed by `/v1/models` and
-// `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
-// `/router/settings`, so member deployments are unavailable; the merged group row is the
-// authority. An unavailable endpoint leaves discovery unchanged.
-async function discoverRoutingGroups(
-  base: string,
-  apiKey: string,
-  options: DiscoveryOptions,
-  known: RoutingGroupDiscovery,
-): Promise<DiscoveredModel[]> {
+// The endpoint is best effort: a denial, a failed request, or an ingress or error middleware
+// answering 200 with a body that is not the documented envelope yields no rows. Only a cancelled
+// discovery fails.
+async function fetchModelGroupRows(base: string, apiKey: string, options: DiscoveryOptions): Promise<unknown[]> {
   let result: { ok: true; data: ModelGroupInfoResponse } | { ok: false; status: number };
   try {
     result = await fetchJson<ModelGroupInfoResponse>(`${base}/model_group/info`, apiKey, options);
@@ -1165,9 +1187,14 @@ async function discoverRoutingGroups(
     return [];
   }
   if (!result.ok) return [];
-  // The endpoint is best effort: an ingress or error middleware can answer 200 with a body
-  // that is not the documented envelope, and that must not fail the whole discovery.
-  const rows: readonly unknown[] = Array.isArray(result.data?.data) ? result.data.data : [];
+  return Array.isArray(result.data?.data) ? result.data.data : [];
+}
+
+// LiteLLM routing groups are callable model names, listed by `/v1/models` and
+// `/model_group/info` but never by `/model/info`. A virtual key usually cannot read
+// `/router/settings`, so member deployments are unavailable; the merged group row is the
+// authority.
+function discoverRoutingGroups(rows: readonly unknown[], known: RoutingGroupDiscovery): DiscoveredModel[] {
   const models: DiscoveredModel[] = [];
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
@@ -1532,6 +1559,11 @@ export async function discoverModels(
   }
   const infoEntries = rawInfoEntries.filter((entry) => !isPaused(entry));
   if (infoEntries.length > 0) {
+    // Requested now and read after wildcard expansion, so it overlaps the catalog load, the version
+    // probe and `/v1/models` instead of adding a round trip. The empty handler stops a discovery that
+    // fails before reading it from leaving an unhandled rejection behind.
+    const modelGroupRows = fetchModelGroupRows(base, apiKey, options);
+    modelGroupRows.catch(() => {});
     const groups = new Map<string, ModelInfoEntry[]>();
     for (const entry of infoEntries) {
       // A route without a readable public name cannot be grouped or addressed.
@@ -1652,7 +1684,7 @@ export async function discoverModels(
     }
     // Routing groups are callable model names that `/model/info` omits. Their merged rows are
     // read last so wildcard ids and exact routes already published keep their own models.
-    const routingGroupModels = await discoverRoutingGroups(base, apiKey, options, {
+    const routingGroupModels = discoverRoutingGroups(await modelGroupRows, {
       routes: new Set(groups.keys()),
       pausedRoutes,
       // A fully paused wildcard publishes nothing, so ids from it stay out even when

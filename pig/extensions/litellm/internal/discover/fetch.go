@@ -294,7 +294,7 @@ func reportAmbiguousCatalogAuthority(routes []string, options Options) {
 
 func reportRoutingGroupMergedMetadata(routes []string, options Options) {
 	reportBoundedRoutes(&reportedRoutingGroupMetadata, unique(routes), func(count int) string {
-		return fmt.Sprintf("LiteLLM discovery: %d routing group(s) use merged /model_group/info limits and capabilities; "+
+		return fmt.Sprintf("LiteLLM discovery: %d model group(s) use merged /model_group/info limits and capabilities; "+
 			"they can be wider than an individual deployment supports", count)
 	}, options)
 }

@@ -7,8 +7,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/MichaelKinsy/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/types"
@@ -156,6 +159,13 @@ func TestRoutingGroups_PublishesAResponsesOnlyGroupOnResponses(t *testing.T) {
 	if got := model.ThinkingLevelMap[ai.ThinkingMax]; got != nil {
 		t.Fatalf("max = %v, want denied", *got)
 	}
+	// No declared effort list: Responses spells off as `none`, as for a deployment.
+	if got := model.ThinkingLevelMap[ai.ThinkingOff]; got == nil || *got != "none" {
+		t.Fatalf("off = %v, want none", got)
+	}
+	if model.LiteLLMPolicy != nil {
+		t.Fatalf("policy = %+v", model.LiteLLMPolicy)
+	}
 }
 
 func TestRoutingGroups_SkipsANullRowAndKeepsAValidSibling(t *testing.T) {
@@ -237,7 +247,7 @@ func TestRoutingGroups_PropagatesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := discoverRoutingGroups(ctx, "http://127.0.0.1:1", "sk-test", options, routingGroupKnown{})
+	_, err := fetchModelGroupRows(ctx, "http://127.0.0.1:1", "sk-test", options)
 
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
@@ -278,19 +288,102 @@ func TestRoutingGroups_LeavesDiscoveryUnchangedWhenDeniedOrUnreachable(t *testin
 	}
 }
 
-func TestRoutingGroups_LeavesCachePricingUnknownWhenProvidersDoNotAllDeclareIt(t *testing.T) {
+func TestRoutingGroups_PricesAnOmittedCacheRateAtTheEntryInputRate(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
 		"/model_group/info": fbData(
 			`{"model_group":"gpt-4o","mode":"chat"}`,
-			`{"model_group":"pooled","mode":"chat","deployment_pricing":[`+
-				`{"provider":"openai","costs":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}},`+
-				`{"provider":"anthropic","costs":{"input_cost_per_token":0.000003}}]}`),
+			// LiteLLM reports no top-level cache rate; a stray one is not read.
+			`{"model_group":"pooled","mode":"chat","cache_read_input_token_cost":0.000009,"deployment_pricing":[`+
+				`{"provider":"openai","costs":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,`+
+				`"cache_read_input_token_cost":0.0000001}},`+
+				`{"provider":"anthropic","costs":{"input_cost_per_token":0.000003}}]}`,
+			`{"model_group":"unpriced","mode":"chat","deployment_pricing":[`+
+				`{"provider":"openai","costs":{"input_cost_per_token":0.000001}},`+
+				`{"provider":"anthropic","costs":{"output_cost_per_token":0.000002}}]}`),
 	})
 
+	// The anthropic entry omits its cache rates, which LiteLLM bills at its input rate.
 	group := modelByID(t, result.Models, "pooled")
-	if group.Cost.Input != 3 || group.Cost.Output != 0 || group.Cost.CacheRead != 0 || group.Cost.CacheWrite != 0 {
+	if group.Cost.Input != 3 || group.Cost.Output != 0 || group.Cost.CacheRead != 3 || group.Cost.CacheWrite != 3 {
 		t.Fatalf("cost = %+v", group.Cost)
 	}
+	unpriced := modelByID(t, result.Models, "unpriced")
+	if unpriced.Cost.Input != 0 || unpriced.Cost.Output != 0 || unpriced.Cost.CacheRead != 0 || unpriced.Cost.CacheWrite != 0 {
+		t.Fatalf("cost = %+v", unpriced.Cost)
+	}
+}
+
+func TestRoutingGroups_KeepsOffAndStandardLevelsWithoutADeclaredListAndDropsChatToolReasoning(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"pooled","mode":"chat","supported_endpoints":["/v1/chat/completions","/v1/responses"],`+
+				`"supports_reasoning":true,"supported_openai_params":["reasoning_effort","tools"],"supported_reasoning_efforts":null}`,
+			`{"model_group":"no-carrier","mode":"chat","supports_reasoning":true,"supported_openai_params":["tools"]}`),
+	})
+
+	pooled := modelByID(t, result.Models, "pooled")
+	if pooled.API != ai.APIOpenAICompletions || len(pooled.ThinkingLevelMap) != 2 {
+		t.Fatalf("model = %+v", pooled)
+	}
+	for _, level := range []ai.ModelThinkingLevel{ai.ThinkingXHigh, ai.ThinkingMax} {
+		if value, ok := pooled.ThinkingLevelMap[level]; !ok || value != nil {
+			t.Fatalf("level %s = %v (present %v), want denied", level, value, ok)
+		}
+	}
+	// The same evidence on a `/model/info` deployment offers these levels, and so does the cache.
+	want := []ai.ModelThinkingLevel{ai.ThinkingOff, ai.ThinkingMinimal, ai.ThinkingLow, ai.ThinkingMedium, ai.ThinkingHigh}
+	if got := fbSupportedLevels(pooled); !slices.Equal(got, want) {
+		t.Fatalf("levels = %v, want %v", got, want)
+	}
+	if got := fbSupportedLevels(EnrichCachedModel(pooled)); !slices.Equal(got, want) {
+		t.Fatalf("cached levels = %v, want %v", got, want)
+	}
+	// No member is identified, so a GPT-5.5+ member cannot be ruled out.
+	if pooled.LiteLLMPolicy == nil || *pooled.LiteLLMPolicy != (types.LiteLLMModelPolicy{DropToolReasoning: true}) {
+		t.Fatalf("policy = %+v", pooled.LiteLLMPolicy)
+	}
+	// Without a carrier no level is sent, so there is no reasoning to drop.
+	if model := modelByID(t, result.Models, "no-carrier"); model.LiteLLMPolicy != nil {
+		t.Fatalf("policy = %+v", model.LiteLLMPolicy)
+	}
+}
+
+func TestRoutingGroups_DoesNotPublishTheA2AAgentsModelGroupInfoLists(t *testing.T) {
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/model_group/info": fbData(
+			`{"model_group":"a2a/helper","mode":"chat","providers":["a2a"]}`,
+			`{"model_group":"key-alias","mode":"chat","providers":["openai"]}`),
+	})
+
+	fbExpectStrings(t, fbIDs(result.Models), "existing", "key-alias")
+}
+
+func TestRoutingGroups_RequestsModelGroupInfoAlongsideWildcardExpansion(t *testing.T) {
+	groupsRequested := make(chan struct{})
+	var once sync.Once
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wildcard","mode":"chat"}}`),
+		"/v1/models": func(w http.ResponseWriter, r *http.Request) {
+			// A discovery that asked for the group rows only after this answer would never get them here.
+			select {
+			case <-groupsRequested:
+			case <-time.After(2 * time.Second):
+				t.Error("/model_group/info was not requested while /v1/models was pending")
+			}
+			fbData(`{"id":"team/gpt-4o","owned_by":"openai"}`)(w, r)
+		},
+		"/model_group/info": func(w http.ResponseWriter, r *http.Request) {
+			once.Do(func() { close(groupsRequested) })
+			fbData(`{"model_group":"pooled","mode":"chat"}`)(w, r)
+		},
+	})
+
+	fbExpectStrings(t, fbIDs(result.Models), "team/gpt-4o", "pooled")
 }

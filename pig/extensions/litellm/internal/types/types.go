@@ -199,24 +199,24 @@ type RoutingGroupPricing struct {
 	Costs    map[string]*float64 `json:"costs,omitempty"`
 }
 
-// ModelGroupInfoEntry is a `/model_group/info` row. LiteLLM merges the group's deployments:
-// pricing is the widest rate and supported_endpoints is the union, so neither proves what every
-// member supports.
+// ModelGroupInfoEntry is a `/model_group/info` row. It merges the deployments behind one callable
+// name: the widest limits and top-level input/output rates, any member's capability flag, the union
+// of endpoints and providers, and the last member's supported_openai_params. It names no member
+// model, so it is no backend evidence; LiteLLM reports cache rates only per deployment_pricing entry.
 type ModelGroupInfoEntry struct {
-	ModelGroup                  string                `json:"model_group,omitempty"`
-	Mode                        *string               `json:"mode,omitempty"`
-	SupportedEndpoints          []string              `json:"supported_endpoints,omitempty"`
-	MaxInputTokens              *float64              `json:"max_input_tokens,omitempty"`
-	MaxOutputTokens             *float64              `json:"max_output_tokens,omitempty"`
-	SupportsReasoning           bool                  `json:"supports_reasoning,omitempty"`
-	SupportsVision              bool                  `json:"supports_vision,omitempty"`
-	SupportedOpenAIParams       []string              `json:"supported_openai_params,omitempty"`
-	SupportedReasoningEfforts   []string              `json:"supported_reasoning_efforts,omitempty"`
-	InputCostPerToken           *float64              `json:"input_cost_per_token,omitempty"`
-	OutputCostPerToken          *float64              `json:"output_cost_per_token,omitempty"`
-	CacheReadInputTokenCost     *float64              `json:"cache_read_input_token_cost,omitempty"`
-	CacheCreationInputTokenCost *float64              `json:"cache_creation_input_token_cost,omitempty"`
-	DeploymentPricing           []RoutingGroupPricing `json:"deployment_pricing,omitempty"`
+	ModelGroup                string                `json:"model_group,omitempty"`
+	Providers                 []string              `json:"providers,omitempty"`
+	Mode                      *string               `json:"mode,omitempty"`
+	SupportedEndpoints        []string              `json:"supported_endpoints,omitempty"`
+	MaxInputTokens            *float64              `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens           *float64              `json:"max_output_tokens,omitempty"`
+	SupportsReasoning         bool                  `json:"supports_reasoning,omitempty"`
+	SupportsVision            bool                  `json:"supports_vision,omitempty"`
+	SupportedOpenAIParams     []string              `json:"supported_openai_params,omitempty"`
+	SupportedReasoningEfforts []string              `json:"supported_reasoning_efforts,omitempty"`
+	InputCostPerToken         *float64              `json:"input_cost_per_token,omitempty"`
+	OutputCostPerToken        *float64              `json:"output_cost_per_token,omitempty"`
+	DeploymentPricing         []RoutingGroupPricing `json:"deployment_pricing,omitempty"`
 }
 
 type ModelGroupInfoResponse struct {

@@ -165,11 +165,13 @@ export interface RoutingGroupPricing {
   costs?: Record<string, number | null>;
 }
 
-// `/model_group/info` merges a model group's deployments; the fields used here are the ones
-// LiteLLM widens across the group (pricing) or reports as a union (endpoints). Deployment
-// identity is not exposed, so nothing here can authorize protocol-specific capabilities.
+// A `/model_group/info` row merges the deployments behind one callable name: the widest limits
+// and top-level input/output rates, any member's capability flag, the union of endpoints and
+// providers, and the last member's `supported_openai_params`. It names no member model, so it
+// is no backend evidence; LiteLLM reports cache rates only per `deployment_pricing` entry.
 export interface ModelGroupInfoEntry {
   model_group?: string;
+  providers?: string[] | null;
   mode?: string | null;
   supported_endpoints?: string[] | null;
   max_input_tokens?: number | null;
@@ -180,8 +182,6 @@ export interface ModelGroupInfoEntry {
   supported_reasoning_efforts?: string[] | null;
   input_cost_per_token?: number | null;
   output_cost_per_token?: number | null;
-  cache_read_input_token_cost?: number | null;
-  cache_creation_input_token_cost?: number | null;
   deployment_pricing?: RoutingGroupPricing[] | null;
 }
 
