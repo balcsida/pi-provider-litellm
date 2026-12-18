@@ -55,10 +55,11 @@
   include `a2a`: they are the key's A2A agents, which `/model/info` never lists. The endpoint is best effort: a denial,
   a failed request or a malformed 200 body leaves discovery unchanged. A row is merged across deployments (max limits
   and top-level input/output rates, OR capabilities, union of endpoints, the last member's `supported_openai_params`)
-  and names no member, so LiteLLM's values are applied as reported with a once-per-route diagnostic that they can be
-  wider than an individual deployment. The max limits are a deliberate exception to the group minimum of the limit
-  precedence below, which has no per-member figure to work from here. Chat Completions unless the endpoint union omits
-  it and includes `/v1/responses` (or the row declares `mode: "responses"` with no endpoint list, which older LiteLLM
+  and names no member, so LiteLLM's values are applied as reported with a once-per-route, verbose-only diagnostic
+  (`LITELLM_VERBOSE_DISCOVERY=1`) that they can be wider than an individual deployment. The max limits are a
+  deliberate exception to the group minimum of the limit precedence below, which has no per-member figure to work
+  from here. Chat Completions unless the endpoint union omits it and includes `/v1/responses` (or the row declares
+  `mode: "responses"` with no endpoint list, which older LiteLLM
   releases omit); `max_input_tokens` / `max_output_tokens` with the default limits as fallback; image input from
   `supports_vision`; reasoning only with the `reasoning_effort` carrier. A `supported_reasoning_efforts` list answers
   every level like `reasoning_effort_levels`; without one, `off` and the standard levels stay implicit and

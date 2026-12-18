@@ -603,11 +603,13 @@ func discoverFromModelInfo(
 		routingGroups = discoverRoutingGroups(groupRows.rows, known, proxyVersion)
 	}
 	models = append(models, routingGroups...)
-	routingGroupIDs := make([]string, 0, len(routingGroups))
-	for _, model := range routingGroups {
-		routingGroupIDs = append(routingGroupIDs, model.ID)
+	if verboseDiscovery() {
+		routingGroupIDs := make([]string, 0, len(routingGroups))
+		for _, model := range routingGroups {
+			routingGroupIDs = append(routingGroupIDs, model.ID)
+		}
+		reportRoutingGroupMergedMetadata(routingGroupIDs, options)
 	}
-	reportRoutingGroupMergedMetadata(routingGroupIDs, options)
 	reportWithheldToolRepair(withheldRepairRoutes.list(), options)
 	if proxyVersion == nil {
 		reportUnreadProxyVersion(versionGatedRoutes, options)
