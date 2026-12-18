@@ -82,22 +82,40 @@ func TestRoutingGroups_PublishesAGroupThatModelInfoOmits(t *testing.T) {
 }
 
 func TestRoutingGroups_WarnsWhenMergedMetadataIsApplied(t *testing.T) {
-	result, stderr := fbDiscover(t, map[string]http.HandlerFunc{
+	routes := map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
 		"/model_group/info": fbData(
 			`{"model_group":"merged-group","mode":"chat","max_input_tokens":200000,"supports_reasoning":true}`),
+	}
+
+	t.Run("stays quiet without LITELLM_VERBOSE_DISCOVERY", func(t *testing.T) {
+		t.Setenv("LITELLM_VERBOSE_DISCOVERY", "")
+		result, stderr := fbDiscover(t, routes)
+
+		model := modelByID(t, result.Models, "merged-group")
+		if model.ContextWindow != 200_000 || !model.Reasoning {
+			t.Fatalf("model = %+v", model)
+		}
+		if joined := fbJoined(stderr); strings.Contains(joined, "merged /model_group/info limits and capabilities") {
+			t.Fatalf("reports = %q", joined)
+		}
 	})
 
-	model := modelByID(t, result.Models, "merged-group")
-	if model.ContextWindow != 200_000 || !model.Reasoning {
-		t.Fatalf("model = %+v", model)
-	}
-	joined := fbJoined(stderr)
-	if !strings.Contains(joined, "merged /model_group/info limits and capabilities") ||
-		!strings.Contains(joined, "merged-group") {
-		t.Fatalf("reports = %q", joined)
-	}
+	t.Run("reports once with LITELLM_VERBOSE_DISCOVERY=1", func(t *testing.T) {
+		t.Setenv("LITELLM_VERBOSE_DISCOVERY", "1")
+		result, stderr := fbDiscover(t, routes)
+
+		model := modelByID(t, result.Models, "merged-group")
+		if model.ContextWindow != 200_000 || !model.Reasoning {
+			t.Fatalf("model = %+v", model)
+		}
+		joined := fbJoined(stderr)
+		if count := strings.Count(joined, "merged /model_group/info limits and capabilities"); count != 1 ||
+			!strings.Contains(joined, "merged-group") {
+			t.Fatalf("reports = %q", joined)
+		}
+	})
 }
 
 func TestRoutingGroups_KeepsExistingRoutesWildcardExpansionsAndPausedRoutesOut(t *testing.T) {

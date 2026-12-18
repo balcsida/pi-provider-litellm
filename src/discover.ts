@@ -1711,10 +1711,12 @@ export async function discoverModels(
       routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
     }
     models = [...models, ...routingGroupModels];
-    reportRoutingGroupMergedMetadata(
-      report,
-      routingGroupModels.map((model) => model.id),
-    );
+    if (process.env.LITELLM_VERBOSE_DISCOVERY === "1") {
+      reportRoutingGroupMergedMetadata(
+        report,
+        routingGroupModels.map((model) => model.id),
+      );
+    }
     reportWithheldToolRepair(report, withheldRepairRoutes);
     if (!proxyVersion) reportUnreadProxyVersion(report, versionGatedRoutes);
     models = deduplicateModels(models);

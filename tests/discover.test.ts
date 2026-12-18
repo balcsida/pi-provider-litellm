@@ -6001,6 +6001,8 @@ describe("discoverModels wildcard expansion via /v1/models", () => {
 });
 
 describe("discoverModels routing groups via /model_group/info", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
   it("publishes a routing group that /model/info omits", async () => {
     mockEndpoints({
       "/model/info": () =>
@@ -6097,13 +6099,19 @@ describe("discoverModels routing groups via /model_group/info", () => {
         }),
     });
 
+    vi.stubEnv("LITELLM_VERBOSE_DISCOVERY", undefined);
+    await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    const quiet = stderr.mock.calls.map(([message]) => String(message));
+    expect(quiet.filter((message) => message.includes("merged /model_group/info limits and capabilities"))).toEqual([]);
+
+    vi.stubEnv("LITELLM_VERBOSE_DISCOVERY", "1");
     await discoverModels("https://litellm.example.com", "sk-test", {});
 
     const messages = stderr.mock.calls.map(([message]) => String(message));
     expect(messages.filter((message) => message.includes("merged /model_group/info limits and capabilities"))).toEqual([
       expect.stringContaining(route),
     ]);
-    stderr.mockRestore();
   });
 
   it("keeps existing routes, wildcard expansions, and paused routes out of the group rows", async () => {
