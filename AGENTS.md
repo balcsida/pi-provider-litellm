@@ -56,22 +56,20 @@
   a failed request or a malformed 200 body leaves discovery unchanged. A row is merged across deployments (max limits
   and top-level input/output rates, OR capabilities, union of endpoints, the last member's `supported_openai_params`)
   and names no member, so LiteLLM's values are applied as reported with a once-per-route, verbose-only diagnostic
-  (`LITELLM_VERBOSE_DISCOVERY=1`) that they can be wider than an individual deployment. The max limits are a
-  deliberate exception to the group minimum of the limit precedence below, which has no per-member figure to work
-  from here. Chat Completions unless the endpoint union omits it and includes `/v1/responses` (or the row declares
-  `mode: "responses"` with no endpoint list, which older LiteLLM
-  releases omit); `max_input_tokens` / `max_output_tokens` with the default limits as fallback; image input from
-  `supports_vision`; reasoning only with the `reasoning_effort` carrier. A `supported_reasoning_efforts` list answers
-  every level like `reasoning_effort_levels`; without one, `off` and the standard levels stay implicit and
-  `xhigh`/`max` are denied, as for a deployment with no level evidence. A GPT-5.5+ member cannot be ruled out, so a
-  Chat row with the carrier sets `litellmPolicy.dropToolReasoning` unless the proxy reports
-  `TOOL_REASONING_BRIDGE_FLOOR` (v1.100.3) or later: from that release LiteLLM's Chat handler sends an `openai` or
-  `azure` GPT-5.4+ or GPT-6 tool request that carries an effort through Responses itself (GPT-5.4 to 5.x from
-  v1.82.2), recognizing the model by deployment name. Input and output prices come from the
-  top-level field or every `deployment_pricing` entry (widest rate); cache prices come from every entry, one that omits
-  a cache price taking its own input rate as `inputRateCachePrice` does (LiteLLM reports no top-level cache rate). The
-  ` (incomplete metadata)` marker applies. A fully paused wildcard also suppresses ids it would match. The Go port
-  mirrors it.
+  (`LITELLM_VERBOSE_DISCOVERY=1`) that they can be wider than an individual deployment. The max limits are a deliberate
+  exception to the group minimum of the limit precedence below, which has no per-member figure to work from here. Chat
+  Completions unless the endpoint union omits it and includes `/v1/responses` (or the row declares `mode: "responses"`
+  with no endpoint list, which older LiteLLM releases omit); `max_input_tokens` / `max_output_tokens` with the default
+  limits as fallback; image input from `supports_vision`; reasoning only with the `reasoning_effort` carrier. A
+  `supported_reasoning_efforts` list answers every level like `reasoning_effort_levels`; without one, `off` and the
+  standard levels stay implicit and `xhigh`/`max` are denied, as for a deployment with no level evidence. A GPT-5.5+
+  member cannot be ruled out, so a Chat row with the carrier sets `litellmPolicy.dropToolReasoning` unless the proxy
+  reports `TOOL_REASONING_BRIDGE_FLOOR` (v1.100.3) or later: from that release LiteLLM's Chat handler sends an `openai`
+  or `azure` GPT-5.4+ or GPT-6 tool request that carries an effort through Responses itself (GPT-5.4 to 5.x from
+  v1.82.2), recognizing the model by deployment name. Input and output prices come from the top-level field or every
+  `deployment_pricing` entry (widest rate); cache prices come from every entry, one that omits a cache price taking its
+  own input rate as `inputRateCachePrice` does (LiteLLM reports no top-level cache rate). The ` (incomplete metadata)`
+  marker applies. A fully paused wildcard also suppresses ids it would match. The Go port mirrors it.
 - Treat `model_name` as a public route group, not backend evidence. Resolve backend identity from
   `model_info.base_model` before `litellm_params.model`; treat `custom_llm_provider` as provider evidence. LiteLLM
   prepends a `custom_llm_provider` to a configured `litellm_params.model` whose first segment differs
