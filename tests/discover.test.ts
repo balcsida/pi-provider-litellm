@@ -53,6 +53,12 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+// A `/v1/models` reply listing these ids: a routing group is published only when the credential lists it.
+const listedModels =
+  (...ids: string[]) =>
+  () =>
+    jsonResponse(200, { data: ids.map((id) => ({ id })) });
+
 afterAll(async () => {
   await rm(agentDir, { recursive: true, force: true });
 });
@@ -6015,6 +6021,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
             },
           ],
         }),
+      "/v1/models": listedModels("claude-fast", "claude-quality"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6093,6 +6100,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels(route),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [{ model_group: route, mode: "chat", max_input_tokens: 200_000, supports_reasoning: true }],
@@ -6128,7 +6136,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
             { model_name: "paused", model_info: { mode: "chat", blocked: true } },
           ],
         }),
-      "/v1/models": () => jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }] }),
+      "/v1/models": listedModels("team/gpt-4o", "pooled"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6152,6 +6160,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("gpt-4o", "gpt-heavy", "gpt-mode-only", "gpt-response-reasoning"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6199,6 +6208,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("existing", "after-null"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [null, { model_group: "after-null", mode: "chat" }],
@@ -6216,6 +6226,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("existing", "empty-efforts"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6340,12 +6351,88 @@ describe("discoverModels routing groups via /model_group/info", () => {
     });
   });
 
+  it("publishes only the group rows /v1/models lists for the same credential", async () => {
+    // LiteLLM answers a proxy admin's `/model_group/info` with every group on the proxy, including
+    // the ones the key's team may not call.
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "direct", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/v1/models": listedModels("direct", "visible-group"),
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "direct", mode: "chat" },
+            { model_group: "visible-group", mode: "chat", max_input_tokens: 200_000 },
+            { model_group: "unlisted-group", mode: "chat", max_input_tokens: 200_000 },
+          ],
+        }),
+    });
+
+    const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(result.models.map((model) => model.id)).toEqual(["direct", "visible-group"]);
+    expect(result.models[1]).toMatchObject({ contextWindow: 200_000 });
+  });
+
+  it("publishes no group row when /v1/models is denied, malformed or unreachable", async () => {
+    for (const list of [
+      () => jsonResponse(403, { detail: "denied" }),
+      () => jsonResponse(200, { data: null }),
+      () => jsonResponse(200, null),
+      () => {
+        throw new Error("network down");
+      },
+    ]) {
+      mockEndpoints({
+        "/model/info": () =>
+          jsonResponse(200, {
+            data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+          }),
+        "/v1/models": list,
+        "/model_group/info": () => jsonResponse(200, { data: [{ model_group: "pooled", mode: "chat" }] }),
+      });
+
+      const result = await discoverModels("https://litellm.example.com", "sk-test", {});
+
+      expect(result.source).toBe("model_info");
+      expect(result.models.map((model) => model.id)).toEqual(["gpt-4o"]);
+    }
+  });
+
+  it("asks /v1/models only when a group row is left to check", async () => {
+    let listRequests = 0;
+    mockEndpoints({
+      "/model/info": () =>
+        jsonResponse(200, {
+          data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
+        }),
+      "/v1/models": () => {
+        listRequests++;
+        return jsonResponse(200, { data: [{ id: "existing" }] });
+      },
+      "/model_group/info": () =>
+        jsonResponse(200, {
+          data: [
+            { model_group: "existing", mode: "chat" },
+            { model_group: "team-embed", mode: "embedding" },
+          ],
+        }),
+    });
+
+    await discoverModels("https://litellm.example.com", "sk-test", {});
+
+    expect(listRequests).toBe(0);
+  });
+
   it("prices an omitted cache rate at the entry's input rate and leaves a rate no entry can price unknown", async () => {
     mockEndpoints({
       "/model/info": () =>
         jsonResponse(200, {
           data: [{ model_name: "gpt-4o", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("gpt-4o", "pooled", "unpriced"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6394,6 +6481,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("existing", "pooled"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6426,6 +6514,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
         jsonResponse(200, {
           data: [{ model_name: "existing", litellm_params: { model: "openai/gpt-4o" }, model_info: { mode: "chat" } }],
         }),
+      "/v1/models": listedModels("existing", "a2a/helper", "key-alias"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -6443,6 +6532,7 @@ describe("discoverModels routing groups via /model_group/info", () => {
   it("requests /model_group/info alongside wildcard expansion rather than after it", async () => {
     let groupsRequested = false;
     let groupsRequestedBeforeExpansion: boolean | undefined;
+    let listRequests = 0;
     mockEndpoints({
       "/model/info": () =>
         jsonResponse(200, {
@@ -6456,7 +6546,8 @@ describe("discoverModels routing groups via /model_group/info", () => {
         }),
       "/v1/models": () => {
         groupsRequestedBeforeExpansion = groupsRequested;
-        return jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }] });
+        listRequests++;
+        return jsonResponse(200, { data: [{ id: "team/gpt-4o", owned_by: "openai" }, { id: "pooled" }] });
       },
       "/model_group/info": () => {
         groupsRequested = true;
@@ -6467,6 +6558,8 @@ describe("discoverModels routing groups via /model_group/info", () => {
     const result = await discoverModels("https://litellm.example.com", "sk-test", {});
 
     expect(groupsRequestedBeforeExpansion).toBe(true);
+    // The expansion's list also decides which group rows are published.
+    expect(listRequests).toBe(1);
     expect(result.models.map((model) => model.id)).toEqual(["team/gpt-4o", "pooled"]);
   });
 });
@@ -6992,6 +7085,7 @@ describe("discoverModels proxy version gate", () => {
   ])("gates a Chat routing group's tool-request reasoning when the proxy %s", async (_label, reply, policy) => {
     const urls = recordUrls({
       "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/v1/models": listedModels("existing", "pooled", "pooled-2", "responses-only", "no-carrier"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -7019,6 +7113,7 @@ describe("discoverModels proxy version gate", () => {
   it("does not ask for the version when no routing group's reasoning depends on it", async () => {
     const urls = recordUrls({
       "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/v1/models": listedModels("existing", "plain", "responses-only"),
       "/model_group/info": () =>
         jsonResponse(200, {
           data: [
@@ -7034,11 +7129,26 @@ describe("discoverModels proxy version gate", () => {
     expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
   });
 
+  it("does not ask for the version on behalf of a routing group /v1/models does not list", async () => {
+    const urls = recordUrls({
+      "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/v1/models": listedModels("existing"),
+      "/model_group/info": () => jsonResponse(200, { data: [reasoningGroup("unlisted")] }),
+      [VERSION_PROBE]: versionReply("1.100.3"),
+    });
+
+    const { models } = await discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false });
+
+    expect(models.map((model) => model.id)).toEqual(["existing"]);
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
+  });
+
   it("names a Chat routing group that keeps the drop when the proxy reports no version", async () => {
     const id = `pooled-${process.pid}-${Date.now()}-${Math.random()}`;
     const diagnostics: string[] = [];
     mockEndpoints({
       "/model/info": () => jsonResponse(200, { data: [existingRoute] }),
+      "/v1/models": listedModels("existing", id),
       "/model_group/info": () => jsonResponse(200, { data: [reasoningGroup(id)] }),
       [VERSION_PROBE]: versionReply(),
     });

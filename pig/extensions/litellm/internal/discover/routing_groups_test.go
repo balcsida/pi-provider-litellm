@@ -34,6 +34,7 @@ func TestRoutingGroups_PublishesAGroupThatModelInfoOmits(t *testing.T) {
 		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"claude-fast","litellm_params":{"model":"anthropic/claude-haiku-4-5"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("claude-fast", "claude-quality"),
 		"/model_group/info": fbData(
 			`{"model_group":"claude-fast","mode":"chat","supported_endpoints":["/v1/chat/completions"]}`,
 			`{"model_group":"claude-quality","mode":"chat",`+
@@ -85,6 +86,7 @@ func TestRoutingGroups_WarnsWhenMergedMetadataIsApplied(t *testing.T) {
 	routes := map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("existing", "merged-group"),
 		"/model_group/info": fbData(
 			`{"model_group":"merged-group","mode":"chat","max_input_tokens":200000,"supports_reasoning":true}`),
 	}
@@ -124,7 +126,7 @@ func TestRoutingGroups_KeepsExistingRoutesWildcardExpansionsAndPausedRoutesOut(t
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`,
 			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wildcard","mode":"chat"}}`,
 			`{"model_name":"paused","model_info":{"mode":"chat","blocked":true}}`),
-		"/v1/models": fbData(`{"id":"team/gpt-4o","owned_by":"openai"}`),
+		"/v1/models": fbListed("team/gpt-4o", "pooled"),
 		"/model_group/info": fbData(
 			`{"model_group":"existing","mode":"chat"}`,
 			`{"model_group":"team/gpt-4o","mode":"chat"}`,
@@ -152,6 +154,7 @@ func TestRoutingGroups_PublishesAResponsesOnlyGroupOnResponses(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("gpt-4o", "gpt-heavy", "gpt-mode-only", "gpt-response-reasoning"),
 		"/model_group/info": fbData(
 			`{"model_group":"gpt-4o","mode":"chat"}`,
 			`{"model_group":"gpt-heavy","mode":"chat","supported_endpoints":["/v1/responses"]}`,
@@ -192,6 +195,7 @@ func TestRoutingGroups_SkipsANullRowAndKeepsAValidSibling(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models":        fbListed("existing", "after-null"),
 		"/model_group/info": fbOK(`{"data":[null,{"model_group":"after-null","mode":"chat"}]}`),
 	})
 
@@ -209,6 +213,7 @@ func TestRoutingGroups_TreatsAnEmptyReasoningEffortListAsNoSelectableLevels(t *t
 		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("existing", "empty-efforts"),
 		"/model_group/info": fbData(
 			`{"model_group":"empty-efforts","mode":"chat","supports_reasoning":true,` +
 				`"supported_openai_params":["reasoning_effort"],"supported_reasoning_efforts":[]}`),
@@ -309,10 +314,68 @@ func TestRoutingGroups_LeavesDiscoveryUnchangedWhenDeniedOrUnreachable(t *testin
 	}
 }
 
+func TestRoutingGroups_PublishesOnlyTheGroupRowsV1ModelsListsForTheSameCredential(t *testing.T) {
+	// LiteLLM answers a proxy admin's `/model_group/info` with every group on the proxy, including
+	// the ones the key's team may not call.
+	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"direct","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("direct", "visible-group"),
+		"/model_group/info": fbData(
+			`{"model_group":"direct","mode":"chat"}`,
+			`{"model_group":"visible-group","mode":"chat","max_input_tokens":200000}`,
+			`{"model_group":"unlisted-group","mode":"chat","max_input_tokens":200000}`),
+	})
+
+	fbExpectStrings(t, fbIDs(result.Models), "direct", "visible-group")
+	if got := result.Models[1].ContextWindow; got != 200_000 {
+		t.Fatalf("context window = %d", got)
+	}
+}
+
+func TestRoutingGroups_PublishesNoGroupRowWhenV1ModelsIsDeniedMalformedOrUnreachable(t *testing.T) {
+	for name, list := range map[string]http.HandlerFunc{
+		"denied":      fbStatus(403),
+		"null data":   fbOK(`{"data":null}`),
+		"null body":   fbOK(`null`),
+		"unreachable": func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info": fbData(
+					`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+				"/v1/models":        list,
+				"/model_group/info": fbData(`{"model_group":"pooled","mode":"chat"}`),
+			})
+
+			if result.Source != types.SourceModelInfo {
+				t.Fatalf("source = %v", result.Source)
+			}
+			fbExpectStrings(t, fbIDs(result.Models), "gpt-4o")
+		})
+	}
+}
+
+func TestRoutingGroups_AsksV1ModelsOnlyWhenAGroupRowIsLeftToCheck(t *testing.T) {
+	_, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+		"/model/info": fbData(
+			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("existing"),
+		"/model_group/info": fbData(
+			`{"model_group":"existing","mode":"chat"}`,
+			`{"model_group":"team-embed","mode":"embedding"}`),
+	})
+
+	if got := fbCount(proxy.Requests(), "/v1/models"); got != 0 {
+		t.Fatalf("/v1/models requests = %d", got)
+	}
+}
+
 func TestRoutingGroups_PricesAnOmittedCacheRateAtTheEntryInputRate(t *testing.T) {
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"gpt-4o","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("gpt-4o", "pooled", "unpriced"),
 		"/model_group/info": fbData(
 			`{"model_group":"gpt-4o","mode":"chat"}`,
 			// LiteLLM reports no top-level cache rate; a stray one is not read.
@@ -341,6 +404,7 @@ func TestRoutingGroups_KeepsOffAndStandardLevelsWithoutADeclaredList(t *testing.
 		fbVersionProbe: fbVersionReply(""),
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("existing", "pooled"),
 		"/model_group/info": fbData(
 			`{"model_group":"pooled","mode":"chat","supported_endpoints":["/v1/chat/completions","/v1/responses"],` +
 				`"supports_reasoning":true,"supported_openai_params":["reasoning_effort","tools"],"supported_reasoning_efforts":null}`),
@@ -369,6 +433,7 @@ func TestRoutingGroups_DoesNotPublishTheA2AAgentsModelGroupInfoLists(t *testing.
 	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"existing","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"mode":"chat"}}`),
+		"/v1/models": fbListed("existing", "a2a/helper", "key-alias"),
 		"/model_group/info": fbData(
 			`{"model_group":"a2a/helper","mode":"chat","providers":["a2a"]}`,
 			`{"model_group":"key-alias","mode":"chat","providers":["openai"]}`),
@@ -413,7 +478,7 @@ func TestRoutingGroups_CancelsTheGroupRequestWhenDiscoveryFailsBeforeReadingIt(t
 func TestRoutingGroups_RequestsModelGroupInfoAlongsideWildcardExpansion(t *testing.T) {
 	groupsRequested := make(chan struct{})
 	var once sync.Once
-	result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+	result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(
 			`{"model_name":"team/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wildcard","mode":"chat"}}`),
 		"/v1/models": func(w http.ResponseWriter, r *http.Request) {
@@ -423,7 +488,7 @@ func TestRoutingGroups_RequestsModelGroupInfoAlongsideWildcardExpansion(t *testi
 			case <-time.After(2 * time.Second):
 				t.Error("/model_group/info was not requested while /v1/models was pending")
 			}
-			fbData(`{"id":"team/gpt-4o","owned_by":"openai"}`)(w, r)
+			fbListed("team/gpt-4o", "pooled")(w, r)
 		},
 		"/model_group/info": func(w http.ResponseWriter, r *http.Request) {
 			once.Do(func() { close(groupsRequested) })
@@ -432,4 +497,8 @@ func TestRoutingGroups_RequestsModelGroupInfoAlongsideWildcardExpansion(t *testi
 	})
 
 	fbExpectStrings(t, fbIDs(result.Models), "team/gpt-4o", "pooled")
+	// The expansion's list also decides which group rows are published.
+	if got := fbCount(proxy.Requests(), "/v1/models"); got != 1 {
+		t.Fatalf("/v1/models requests = %d", got)
+	}
 }
