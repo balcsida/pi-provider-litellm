@@ -1,6 +1,6 @@
 {
   "name": "pig-provider-litellm",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "LiteLLM proxy provider extension for PiG",
   "license": "MIT",
   "files": [
