@@ -1177,6 +1177,12 @@ interface RoutingGroupDiscovery {
   existingIds: ReadonlySet<string>;
 }
 
+// The ids `/v1/models` lists are the names this credential can call.
+function listedModelIds(result: { ok: true; data: ModelsListResponse } | { ok: false; status: number }): Set<string> {
+  const rows = result.ok && Array.isArray(result.data?.data) ? result.data.data : [];
+  return new Set(rows.flatMap((entry) => wireString(entry?.id) ?? []));
+}
+
 // The endpoint is best effort: a denial, a failed request, or an ingress or error middleware
 // answering 200 with a body that is not the documented envelope yields no rows. Only a cancelled
 // discovery fails.
@@ -1626,6 +1632,7 @@ export async function discoverModels(
     // raw wildcard row so it doesn't surface as a phantom model choice.
     // Ref: docs.litellm.ai/docs/proxy/model_discovery
     const wildcardRoutes = reducedGroups.filter(({ route }) => route.includes("*"));
+    let listedIds: ReadonlySet<string> | undefined;
     if (wildcardRoutes.length > 0) {
       const wildcards = wildcardRoutes
         .filter((source): source is typeof source & { model: DiscoveredModel } => source.model !== undefined)
@@ -1642,6 +1649,7 @@ export async function discoverModels(
       models = models.filter((model) => !model.id.includes("*"));
       progress?.("/model/info has wildcard entries, expanding via /v1/models...");
       const listResult = await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options);
+      listedIds = listedModelIds(listResult);
       if (listResult.ok && wildcards.length > 0) {
         const seen = new Set(models.map((model) => model.id));
         const candidates = (listResult.data.data ?? []).filter((entry) => {
@@ -1700,6 +1708,18 @@ export async function discoverModels(
       existingIds: new Set(models.map((model) => model.id)),
     };
     let routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+    // `/model_group/info` answers a proxy admin with every group on the proxy, whatever the key's
+    // team may call, so a row is published only when `/v1/models` lists it for the same credential.
+    // That list is asked for only when a row is left to check, and an unreadable one publishes none.
+    if (routingGroupModels.length > 0 && !listedIds) {
+      try {
+        listedIds = listedModelIds(await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options));
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+      }
+    }
+    const listed = (groups: DiscoveredModel[]) => groups.filter((model) => listedIds?.has(model.id));
+    routingGroupModels = listed(routingGroupModels);
     // A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
     // the version like the routes above, and asks for it only when nothing has yet.
     const bridgeGatedGroups = routingGroupModels
@@ -1708,7 +1728,7 @@ export async function discoverModels(
     versionGatedRoutes.push(...bridgeGatedGroups);
     if (!proxyVersionRead && bridgeGatedGroups.length > 0) {
       proxyVersion = await readProxyVersion();
-      routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+      routingGroupModels = listed(discoverRoutingGroups(groupRows, knownRoutes, proxyVersion));
     }
     models = [...models, ...routingGroupModels];
     if (process.env.LITELLM_VERBOSE_DISCOVERY === "1") {

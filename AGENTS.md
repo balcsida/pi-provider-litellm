@@ -51,11 +51,14 @@
 - LiteLLM routing groups (`group_name` plus the Router `models` list) are callable names listed by `/v1/models` and
   `/model_group/info`, but never by `/model/info`; `/model_group/info` also lists key and team aliases and team public
   model names. Request it alongside wildcard expansion and, once that is done, publish a row only when its id is not
-  already an `/model/info` route, a paused route, a wildcard route, or matched by one. Skip rows whose `providers`
-  include `a2a`: they are the key's A2A agents, which `/model/info` never lists. The endpoint is best effort: a denial,
-  a failed request or a malformed 200 body leaves discovery unchanged. A row is merged across deployments (max limits
-  and top-level input/output rates, OR capabilities, union of endpoints, the last member's `supported_openai_params`)
-  and names no member, so LiteLLM's values are applied as reported with a once-per-route, verbose-only diagnostic
+  already an `/model/info` route, a paused route, a wildcard route, or matched by one, and `/v1/models` lists it for the
+  same credential: LiteLLM answers a `proxy_admin` caller with every group on the proxy, whatever the key's team may
+  call. Reuse the wildcard expansion's `/v1/models` reply; otherwise request it only when a row is left to check, and
+  publish no row when it is denied, malformed or unreachable. Skip rows whose `providers` include `a2a`: they are the
+  key's A2A agents, which `/model/info` never lists. The endpoint is best effort: a denial, a failed request or a
+  malformed 200 body leaves discovery unchanged. A row is merged across deployments (max limits and top-level
+  input/output rates, OR capabilities, union of endpoints, the last member's `supported_openai_params`) and names no
+  member, so LiteLLM's values are applied as reported with a once-per-route, verbose-only diagnostic
   (`LITELLM_VERBOSE_DISCOVERY=1`) that they can be wider than an individual deployment. The max limits are a deliberate
   exception to the group minimum of the limit precedence below, which has no per-member figure to work from here. Chat
   Completions unless the endpoint union omits it and includes `/v1/responses` (or the row declares `mode: "responses"`

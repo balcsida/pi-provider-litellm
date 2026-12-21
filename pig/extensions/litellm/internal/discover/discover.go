@@ -60,6 +60,15 @@ func modelsListEntries(rows []any) []types.ModelsListEntry {
 	return entries
 }
 
+// listedModelIDs: the ids `/v1/models` lists are the names this credential can call.
+func listedModelIDs(result FetchResult[looseRows]) map[string]bool {
+	ids := map[string]bool{}
+	for _, row := range result.Data.Data {
+		ids[looseString(row, "id")] = true
+	}
+	return ids
+}
+
 func isMissingOrDenied(status int) bool {
 	return status == 401 || status == 403 || status == 404
 }
@@ -472,6 +481,7 @@ func discoverFromModelInfo(
 			wildcardRoutes = append(wildcardRoutes, group)
 		}
 	}
+	var listedIDs map[string]bool
 	if len(wildcardRoutes) > 0 {
 		var wildcards []wildcardSource
 		var wildcardRows []types.ModelInfoEntry
@@ -505,6 +515,7 @@ func discoverFromModelInfo(
 		if err != nil {
 			return nil, err
 		}
+		listedIDs = listedModelIDs(listResult)
 		if listResult.OK && len(wildcards) > 0 {
 			seen := map[string]bool{}
 			for _, model := range models {
@@ -589,6 +600,21 @@ func discoverFromModelInfo(
 		existingIDs:    existingIDs,
 	}
 	routingGroups := discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+	// `/model_group/info` answers a proxy admin with every group on the proxy, whatever the key's
+	// team may call, so a row is published only when `/v1/models` lists it for the same credential.
+	// That list is asked for only when a row is left to check, and an unreadable one publishes none.
+	if len(routingGroups) > 0 && listedIDs == nil {
+		listResult, err := FetchJSON[looseRows](ctx, base+"/v1/models", apiKey, options)
+		if err == nil {
+			listedIDs = listedModelIDs(listResult)
+		} else if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	listed := func(groups []types.DiscoveredModel) []types.DiscoveredModel {
+		return slices.DeleteFunc(groups, func(model types.DiscoveredModel) bool { return !listedIDs[model.ID] })
+	}
+	routingGroups = listed(routingGroups)
 	// A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
 	// the version like the routes above, and asks for it only when nothing has yet.
 	var bridgeGatedGroups []string
@@ -600,7 +626,7 @@ func discoverFromModelInfo(
 	versionGatedRoutes = append(versionGatedRoutes, bridgeGatedGroups...)
 	if !proxyVersionRead && len(bridgeGatedGroups) > 0 {
 		proxyVersion = readProxyVersion()
-		routingGroups = discoverRoutingGroups(groupRows.rows, known, proxyVersion)
+		routingGroups = listed(discoverRoutingGroups(groupRows.rows, known, proxyVersion))
 	}
 	models = append(models, routingGroups...)
 	if verboseDiscovery() {
