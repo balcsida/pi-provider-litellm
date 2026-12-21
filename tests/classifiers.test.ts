@@ -428,6 +428,9 @@ describe("classify", () => {
     ["data that is not base64", [{ ...png, data: "not base64!" }], /not base64 data/],
     ["base64 with a line break", [{ ...png, data: "iVBO\nRw0KGgo=" }], /not base64 data/],
     ["empty data", [png, { ...png, data: "" }], /not base64 data/],
+    ["a lone base64 character", [{ ...png, data: "A" }], /not base64 data/],
+    ["misplaced padding", [{ ...png, data: "AAAA=" }], /not base64 data/],
+    ["unpadded base64", [{ ...png, data: "QQ" }], /not base64 data/],
   ])("refuses %s without calling the proxy", async (_label, images, message) => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const result = await classify(

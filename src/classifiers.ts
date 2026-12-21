@@ -167,7 +167,10 @@ function imageDataUrls(model: Pick<LiteLLMClassifierModel, "id" | "input">, imag
   if (images.length > MAX_IMAGES) throw refuse(`accepts at most ${MAX_IMAGES} images, got ${images.length}`);
   return images.map((image) => {
     if (!IMAGE_TYPES.has(image.mimeType)) throw refuse(`accepts PNG, JPEG and WebP images, got ${image.mimeType}`);
-    if (!BASE64.test(image.data)) throw refuse("was given an image that is not base64 data");
+    // Padded base64 comes in groups of four characters.
+    if (!BASE64.test(image.data) || image.data.length % 4 !== 0) {
+      throw refuse("was given an image that is not base64 data");
+    }
     return `data:${image.mimeType};base64,${image.data}`;
   });
 }
