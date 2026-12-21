@@ -1467,8 +1467,7 @@ type OidcCredentials = OAuthCredentials & {
 };
 
 type OidcTokenResult =
-  | { ok: true; token: { access: string; refresh: string; expires: number; subject: string } }
-  | TokenFailure;
+  { ok: true; token: { access: string; refresh: string; expires: number; subject: string } } | TokenFailure;
 
 /** An https URL without credentials or fragment, returned verbatim. */
 function httpsUrl(value: unknown, { allowQuery }: { allowQuery: boolean }): string | undefined {
