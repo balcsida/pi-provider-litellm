@@ -19,6 +19,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 
 import { LITELLM_DISCOVERY_VERSION } from "../src/backend-identity.js";
 import {
+  classifierImagesAwaitProxyVersion,
   classify,
   isDecisionDeployment,
   LITELLM_DECISIONS_API,
@@ -29,6 +30,7 @@ import { discoverModels } from "../src/discover.js";
 import { defaultContextWindow } from "../src/model-groups.js";
 import { readStoredModels } from "../src/models-store.js";
 import { createLiteLLMProvider, toNativeClassifierModels, toNativeModels } from "../src/provider.js";
+import { parseProxyVersion } from "../src/proxy-version.js";
 import type { DiscoveryResult, ModelInfoEntry } from "../src/types.js";
 
 beforeEach(() => {
@@ -66,6 +68,16 @@ function decisionRow(route: string, overrides: NonNullable<ModelInfoEntry["model
     },
   };
 }
+
+// A decision deployment by its declared routing, which is what picks LiteLLM's decisions adapter.
+function routedRow(route: string, model: string, provider?: string): ModelInfoEntry {
+  return {
+    ...decisionRow(route),
+    litellm_params: { model, ...(provider ? { custom_llm_provider: provider } : {}) },
+  };
+}
+
+const VERSION_PROBE = "/v1/responses/resp_version_probe";
 
 function chatRow(route: string, overrides: NonNullable<ModelInfoEntry["model_info"]> = {}): ModelInfoEntry {
   return {
@@ -166,6 +178,112 @@ describe("decision route discovery", () => {
     expect(mapFromClassifierModelInfoGroup("bare", [{ model_name: "bare", model_info: {} }])).toBeUndefined();
     expect(mapFromClassifierModelInfoGroup("d/*", [decisionRow("d/*")])).toBeUndefined();
     expect(mapFromClassifierModelInfoGroup("empty", [])).toBeUndefined();
+  });
+
+  const inputAt = (version: string | undefined, ...rows: ModelInfoEntry[]) =>
+    mapFromClassifierModelInfoGroup("d", rows, parseProxyVersion(version))?.input;
+
+  it.each([
+    ["openai", "1.108.0"],
+    ["cloudflare", "1.108.0"],
+    ["azure", "1.109.0"],
+    ["hosted_vllm", "1.109.0"],
+    ["lm_studio", "1.109.0"],
+    ["gemini", "1.111.0"],
+    ["vercel_ai_gateway", "1.111.0"],
+  ])("publishes image input for a %s route from LiteLLM %s", (adapter, floor) => {
+    const row = routedRow("d", `${adapter}/judge`);
+    expect(inputAt(floor, row)).toEqual(["text", "image"]);
+    expect(inputAt("2.0.0", row)).toEqual(["text", "image"]);
+    // A pre-release orders before the release it names, and an unknown version meets no floor.
+    expect(inputAt(`${floor}-rc.1`, row)).toEqual(["text"]);
+    expect(inputAt("1.107.9", row)).toEqual(["text"]);
+    expect(inputAt(undefined, row)).toEqual(["text"]);
+    expect(classifierImagesAwaitProxyVersion("d", [row])).toBe(true);
+  });
+
+  // LiteLLM drops the images these cannot take, or decides per model, per header or on another proxy.
+  it.each(["litellm_proxy", "nace", "typesafe", "openrouter", "azure_ai"])(
+    "keeps a %s route text-only at every release",
+    (adapter) => {
+      const row = routedRow("d", `${adapter}/judge`);
+      expect(inputAt("9.0.0", row)).toEqual(["text"]);
+      expect(classifierImagesAwaitProxyVersion("d", [row])).toBe(false);
+    },
+  );
+
+  it("needs every deployment's declared routing to name an image adapter at its own floor", () => {
+    const openai = routedRow("d", "openai/judge");
+    const azure = routedRow("d", "azure/judge");
+    expect(inputAt("1.109.0", openai, azure)).toEqual(["text", "image"]);
+    expect(inputAt("1.108.0", openai, azure)).toEqual(["text"]);
+    expect(inputAt("1.111.0", openai, routedRow("d", "openrouter/judge"))).toEqual(["text"]);
+    expect(inputAt("1.111.0", routedRow("d", "judge", "openai"))).toEqual(["text", "image"]);
+    // With no declared routing LiteLLM picks the adapter from its own model lists.
+    expect(inputAt("1.111.0", routedRow("d", "judge"))).toEqual(["text"]);
+    expect(classifierImagesAwaitProxyVersion("d", [routedRow("d", "judge")])).toBe(false);
+    expect(classifierImagesAwaitProxyVersion("d", [openai, chatRow("d")])).toBe(false);
+  });
+
+  function mockProxy(rows: ModelInfoEntry[], version?: string): string[] {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith("/model/info")) return jsonResponse(200, { data: rows });
+      if (url.endsWith(VERSION_PROBE)) {
+        return jsonResponse(400, { error: { message: "no" } }, version ? { "x-litellm-version": version } : {});
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    });
+    return urls;
+  }
+
+  it("asks for the proxy version once when a decision route's image input depends on it", async () => {
+    const urls = mockProxy(
+      [routedRow("judge", "openai/judge"), routedRow("judge-2", "azure/judge"), decisionRow("decision-1")],
+      "1.108.0",
+    );
+    const result = await discoverModels("https://proxy.example", "secret", { silent: true });
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toHaveLength(1);
+    expect(result.proxyVersion).toMatchObject({ major: 1, minor: 108, patch: 0 });
+    expect(result.classifierModels?.map((model) => [model.id, model.input])).toEqual([
+      ["judge", ["text", "image"]],
+      ["judge-2", ["text"]],
+      ["decision-1", ["text"]],
+    ]);
+  });
+
+  it("does not ask for the version when no decision route could take images", async () => {
+    const urls = mockProxy([decisionRow("decision-1"), routedRow("typesafe-judge", "typesafe/jev-latest")], "1.111.0");
+    const result = await discoverModels("https://proxy.example", "secret", { silent: true });
+    expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
+    expect(result.classifierModels?.map((model) => model.input)).toEqual([["text"], ["text"]]);
+  });
+
+  it("keeps a decision route text-only and says why when the proxy reports no version", async () => {
+    const route = `judge-${process.pid}-${Date.now()}-${Math.random()}`;
+    const diagnostics: string[] = [];
+    const discover = () =>
+      discoverModels("https://proxy.example", "secret", {
+        silent: true,
+        report: (message: string) => diagnostics.push(message),
+      });
+
+    mockProxy([routedRow(route, "openai/judge")]);
+    expect((await discover()).classifierModels?.[0]?.input).toEqual(["text"]);
+    // Once per route and process, like the other route diagnostics.
+    await discover();
+    expect(diagnostics).toEqual([
+      "LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); 1 decision " +
+        `route(s) whose image input depends on it stay text-only: ${route}`,
+    ]);
+
+    // A readable version below the floor is not reported.
+    diagnostics.length = 0;
+    mockProxy([routedRow(`${route}-old`, "openai/judge")], "1.107.0");
+    expect((await discover()).classifierModels?.[0]?.input).toEqual(["text"]);
+    expect(diagnostics).toEqual([]);
   });
 
   it("publishes decision routes from /model/info as classifiers, never as chat", async () => {
@@ -284,6 +402,42 @@ describe("classify", () => {
     expect(JSON.parse(String((customFetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({
       extra: true,
     });
+  });
+
+  const png = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+
+  it("sends images as data URLs to a route that takes them", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { answers: wireAnswers }));
+    const result = await classify(
+      classifierModel({ input: ["text", "image"] }),
+      { ...context, images: [png, { ...png, mimeType: "image/webp" }] },
+      { apiKey: "k" },
+    );
+    expect(result.stopReason).toBe("stop");
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]![1]?.body))).toMatchObject({
+      model: "decision-1",
+      state: { text: "ship it" },
+      images: ["data:image/png;base64,iVBORw0KGgo=", "data:image/webp;base64,iVBORw0KGgo="],
+    });
+  });
+
+  // LiteLLM with `drop_params` would drop these and answer from the state alone.
+  it.each([
+    ["more than 4 images", Array.from({ length: 5 }, () => png), /at most 4 images, got 5/],
+    ["a GIF", [{ ...png, mimeType: "image/gif" }], /PNG, JPEG and WebP images, got image\/gif/],
+    ["data that is not base64", [{ ...png, data: "not base64!" }], /not base64 data/],
+    ["base64 with a line break", [{ ...png, data: "iVBO\nRw0KGgo=" }], /not base64 data/],
+    ["empty data", [png, { ...png, data: "" }], /not base64 data/],
+  ])("refuses %s without calling the proxy", async (_label, images, message) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const result = await classify(
+      classifierModel({ input: ["text", "image"] }),
+      { ...context, images },
+      { apiKey: "k" },
+    );
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toMatch(message);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it.each([

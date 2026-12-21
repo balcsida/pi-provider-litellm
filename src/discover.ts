@@ -8,7 +8,11 @@ import {
   resolveCatalogProvider,
   routesOnlyThrough,
 } from "./backend-identity.js";
-import { type DiscoveredClassifierModel, mapFromClassifierModelInfoGroup } from "./classifiers.js";
+import {
+  classifierImagesAwaitProxyVersion,
+  type DiscoveredClassifierModel,
+  mapFromClassifierModelInfoGroup,
+} from "./classifiers.js";
 import { type DiscoveredImageModel, mapFromImageModelInfoGroup, perMillion } from "./images.js";
 import {
   type CatalogResolution,
@@ -775,6 +779,21 @@ function reportUnreadProxyVersion(report: Report, routes: readonly string[]): vo
     (count) =>
       `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} ` +
       "route(s) whose transport, off thinking level or tool-request reasoning depends on it keep the conservative fallback",
+  );
+}
+
+const reportedUnreadVersionClassifiers = new Set<string>();
+
+// A decision route takes images only from the LiteLLM release whose adapter accepts them. Without a
+// version it stays text-only, and nothing else tells an operator why.
+function reportUnreadClassifierVersion(report: Report, routes: readonly string[]): void {
+  reportBoundedRoutes(
+    report,
+    reportedUnreadVersionClassifiers,
+    routes,
+    (count) =>
+      `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} ` +
+      "decision route(s) whose image input depends on it stay text-only",
   );
 }
 
@@ -1764,9 +1783,16 @@ export async function discoverModels(
     const imageModels = [...groups.entries()]
       .map(([route, group]) => mapFromImageModelInfoGroup(route, group))
       .filter((model): model is DiscoveredImageModel => model !== undefined);
-    // Decision routes are a separate operation in Pi; the chat reducer withholds their modes.
+    // Decision routes are a separate operation in Pi; the chat reducer withholds their modes. Whether
+    // one takes images depends on the proxy release, so such a route asks for the version when
+    // nothing has yet. No chat route above depended on it then, so they stay as reduced.
+    const imageGatedClassifiers = [...groups.entries()]
+      .filter(([route, group]) => classifierImagesAwaitProxyVersion(route, group))
+      .map(([route]) => route);
+    if (!proxyVersionRead && imageGatedClassifiers.length > 0) proxyVersion = await readProxyVersion();
+    if (!proxyVersion) reportUnreadClassifierVersion(report, imageGatedClassifiers);
     const classifierModels = [...groups.entries()]
-      .map(([route, group]) => mapFromClassifierModelInfoGroup(route, group))
+      .map(([route, group]) => mapFromClassifierModelInfoGroup(route, group, proxyVersion))
       .filter((model): model is DiscoveredClassifierModel => model !== undefined);
     return {
       source: "model_info",

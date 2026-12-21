@@ -1,7 +1,14 @@
-import type { ClassifierAnswer, ClassifierModel, ClassifierResult, ProviderClassifier } from "@earendil-works/pi-ai";
-import { LITELLM_DISCOVERY_VERSION } from "./backend-identity.js";
+import type {
+  ClassifierAnswer,
+  ClassifierModel,
+  ClassifierResult,
+  ImageContent,
+  ProviderClassifier,
+} from "@earendil-works/pi-ai";
+import { LITELLM_DISCOVERY_VERSION, routesOnlyThrough } from "./backend-identity.js";
 import { errorDetail, parseUsage, perMillion, requestHeaders, requestSignal, responseCost } from "./images.js";
 import { defaultContextWindow, wireString } from "./model-groups.js";
+import { type ProxyVersion, type ProxyVersionFloor, proxyVersionAtLeast } from "./proxy-version.js";
 import type { ModelInfoEntry } from "./types.js";
 
 /** Decision models through the proxy's System One `/v1/systemone` endpoint. */
@@ -34,6 +41,32 @@ export function isDecisionDeployment(entry: ModelInfoEntry): boolean {
 }
 
 /**
+ * The first LiteLLM release whose decisions adapter takes images. LiteLLM decides per adapter
+ * (`supports_images` in `litellm/llms/<provider>/decisions/transformation.py`), never per model,
+ * and `/model/info` reports nothing about it. With `drop_params` set, the proxy drops the images an
+ * adapter cannot take and answers from the state alone, so an adapter is listed only when it takes
+ * them for every model. `nace` decides per model, `litellm_proxy` forwards to a proxy this one
+ * cannot see, `typesafe` wants an opt-in header and `openrouter` takes none.
+ */
+const IMAGE_ADAPTER_FLOORS: Readonly<Record<string, ProxyVersionFloor>> = {
+  openai: [1, 108, 0],
+  cloudflare: [1, 108, 0],
+  azure: [1, 109, 0],
+  hosted_vllm: [1, 109, 0],
+  lm_studio: [1, 109, 0],
+  gemini: [1, 111, 0],
+  vercel_ai_gateway: [1, 111, 0],
+};
+
+// A version past every floor, for asking whether any release would grant a group image input.
+const EVERY_FLOOR: ProxyVersion = { major: Number.MAX_SAFE_INTEGER, minor: 0, patch: 0, prerelease: false };
+
+/** Whether the proxy version decides this group's image input, so discovery has to ask for it. */
+export function classifierImagesAwaitProxyVersion(route: string, entries: readonly ModelInfoEntry[]): boolean {
+  return mapFromClassifierModelInfoGroup(route, entries, EVERY_FLOOR)?.input.includes("image") === true;
+}
+
+/**
  * Reduce one `/model/info` route group to a classifier model. Every deployment behind the route
  * must be a decision deployment: LiteLLM load-balances across them, so a mixed group could answer
  * from a non-decision deployment.
@@ -41,6 +74,7 @@ export function isDecisionDeployment(entry: ModelInfoEntry): boolean {
 export function mapFromClassifierModelInfoGroup(
   route: string,
   entries: readonly ModelInfoEntry[],
+  proxyVersion?: ProxyVersion,
 ): DiscoveredClassifierModel | undefined {
   // A wildcard row is not addressable, and `/v1/models` expansion carries no mode evidence.
   if (route.includes("*")) return undefined;
@@ -58,12 +92,20 @@ export function mapFromClassifierModelInfoGroup(
     (value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0,
   );
   const contextWindow = Math.min(...declared, ...(declared.length < windows.length ? [defaultContextWindow()] : []));
+  // Any deployment can answer, so every one's declared routing must name an adapter that takes
+  // images on this release. An unknown version meets no floor and keeps the route text-only.
+  const imageAdapters = new Set(
+    Object.entries(IMAGE_ADAPTER_FLOORS)
+      .filter(([, floor]) => proxyVersionAtLeast(proxyVersion, floor))
+      .map(([adapter]) => adapter),
+  );
+  const takesImages = deployments.every((entry) => routesOnlyThrough(entry, imageAdapters));
   return {
     type: "classifier",
     id: route,
     name: route,
     api: LITELLM_DECISIONS_API,
-    input: ["text"],
+    input: takesImages ? ["text", "image"] : ["text"],
     cost: {
       input: rate((entry) => perMillion(entry.model_info?.input_cost_per_token)),
       output: rate((entry) => perMillion(entry.model_info?.output_cost_per_token)),
@@ -109,6 +151,27 @@ function parseAnswer(model: string, id: string, type: "choice" | "score" | "bool
   };
 }
 
+const MAX_IMAGES = 4;
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+// With `drop_params` set, LiteLLM drops an image it cannot pass on (an adapter without image
+// support, a media type the adapter refuses, a malformed data URL) and still answers, from the
+// state alone. Whatever it could drop is refused here instead. The count and the media types are
+// the tightest any listed adapter has (Cloudflare's), and Pi's own for System One data URLs.
+function imageDataUrls(model: Pick<LiteLLMClassifierModel, "id" | "input">, images: readonly ImageContent[]): string[] {
+  const refuse = (reason: string): Error => new Error(`LiteLLM classifier ${model.id} ${reason}`);
+  if (!model.input.includes("image")) {
+    throw refuse("takes text state only; images are not sent to /v1/systemone");
+  }
+  if (images.length > MAX_IMAGES) throw refuse(`accepts at most ${MAX_IMAGES} images, got ${images.length}`);
+  return images.map((image) => {
+    if (!IMAGE_TYPES.has(image.mimeType)) throw refuse(`accepts PNG, JPEG and WebP images, got ${image.mimeType}`);
+    if (!BASE64.test(image.data)) throw refuse("was given an image that is not base64 data");
+    return `data:${image.mimeType};base64,${image.data}`;
+  });
+}
+
 /** Classify through LiteLLM's `/v1/systemone`. Never rejects. */
 export const classify: ProviderClassifier["classify"] = async (model, context, options) => {
   const result: ClassifierResult = {
@@ -122,9 +185,7 @@ export const classify: ProviderClassifier["classify"] = async (model, context, o
   try {
     const apiKey = options?.apiKey;
     if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
-    if (context.images?.length) {
-      throw new Error(`LiteLLM classifier ${model.id} takes text state only; images are not sent to /v1/systemone`);
-    }
+    const images = context.images?.length ? imageDataUrls(model, context.images) : undefined;
     // System One calls Pi's `bool` question `noul`; the fields are otherwise the same.
     const questions = Object.fromEntries(
       Object.entries(context.questions).map(([id, question]) => [
@@ -132,7 +193,12 @@ export const classify: ProviderClassifier["classify"] = async (model, context, o
         question.type === "bool" ? { ...question, type: "noul" } : question,
       ]),
     );
-    let params: Record<string, unknown> = { model: model.id, state: context.state, questions };
+    let params: Record<string, unknown> = {
+      model: model.id,
+      state: context.state,
+      questions,
+      ...(images ? { images } : {}),
+    };
     const nextParams = await options?.onPayload?.(params, model);
     if (nextParams !== undefined) params = nextParams as Record<string, unknown>;
     const response = await (options?.fetch ?? fetch)(`${model.baseUrl}/systemone`, {
