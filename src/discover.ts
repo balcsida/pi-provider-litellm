@@ -8,7 +8,11 @@ import {
   resolveCatalogProvider,
   routesOnlyThrough,
 } from "./backend-identity.js";
-import { type DiscoveredClassifierModel, mapFromClassifierModelInfoGroup } from "./classifiers.js";
+import {
+  classifierImagesAwaitProxyVersion,
+  type DiscoveredClassifierModel,
+  mapFromClassifierModelInfoGroup,
+} from "./classifiers.js";
 import { type DiscoveredImageModel, mapFromImageModelInfoGroup, perMillion } from "./images.js";
 import {
   type CatalogResolution,
@@ -778,6 +782,21 @@ function reportUnreadProxyVersion(report: Report, routes: readonly string[]): vo
   );
 }
 
+const reportedUnreadVersionClassifiers = new Set<string>();
+
+// A decision route takes images only from the LiteLLM release whose adapter accepts them. Without a
+// version it stays text-only, and nothing else tells an operator why.
+function reportUnreadClassifierVersion(report: Report, routes: readonly string[]): void {
+  reportBoundedRoutes(
+    report,
+    reportedUnreadVersionClassifiers,
+    routes,
+    (count) =>
+      `LiteLLM discovery: the proxy reported no readable version (x-litellm-version header); ${count} ` +
+      "decision route(s) whose image input depends on it stay text-only",
+  );
+}
+
 const reportedIncompatibleModeRoutes = new Set<string>();
 
 const reportedRoutingGroupMetadataRoutes = new Set<string>();
@@ -1175,6 +1194,12 @@ interface RoutingGroupDiscovery {
   pausedRoutes: ReadonlySet<string>;
   wildcardRoutes: readonly string[];
   existingIds: ReadonlySet<string>;
+}
+
+// The ids `/v1/models` lists are the names this credential can call.
+function listedModelIds(result: { ok: true; data: ModelsListResponse } | { ok: false; status: number }): Set<string> {
+  const rows = result.ok && Array.isArray(result.data?.data) ? result.data.data : [];
+  return new Set(rows.flatMap((entry) => wireString(entry?.id) ?? []));
 }
 
 // The endpoint is best effort: a denial, a failed request, or an ingress or error middleware
@@ -1626,6 +1651,7 @@ export async function discoverModels(
     // raw wildcard row so it doesn't surface as a phantom model choice.
     // Ref: docs.litellm.ai/docs/proxy/model_discovery
     const wildcardRoutes = reducedGroups.filter(({ route }) => route.includes("*"));
+    let listedIds: ReadonlySet<string> | undefined;
     if (wildcardRoutes.length > 0) {
       const wildcards = wildcardRoutes
         .filter((source): source is typeof source & { model: DiscoveredModel } => source.model !== undefined)
@@ -1642,6 +1668,7 @@ export async function discoverModels(
       models = models.filter((model) => !model.id.includes("*"));
       progress?.("/model/info has wildcard entries, expanding via /v1/models...");
       const listResult = await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options);
+      listedIds = listedModelIds(listResult);
       if (listResult.ok && wildcards.length > 0) {
         const seen = new Set(models.map((model) => model.id));
         const candidates = (listResult.data.data ?? []).filter((entry) => {
@@ -1700,6 +1727,18 @@ export async function discoverModels(
       existingIds: new Set(models.map((model) => model.id)),
     };
     let routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+    // `/model_group/info` answers a proxy admin with every group on the proxy, whatever the key's
+    // team may call, so a row is published only when `/v1/models` lists it for the same credential.
+    // That list is asked for only when a row is left to check, and an unreadable one publishes none.
+    if (routingGroupModels.length > 0 && !listedIds) {
+      try {
+        listedIds = listedModelIds(await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options));
+      } catch (error) {
+        if (options.signal?.aborted) throw error;
+      }
+    }
+    const listed = (groups: DiscoveredModel[]) => groups.filter((model) => listedIds?.has(model.id));
+    routingGroupModels = listed(routingGroupModels);
     // A group that drops tool-request reasoning only for want of a proxy that bridges it depends on
     // the version like the routes above, and asks for it only when nothing has yet.
     const bridgeGatedGroups = routingGroupModels
@@ -1708,13 +1747,15 @@ export async function discoverModels(
     versionGatedRoutes.push(...bridgeGatedGroups);
     if (!proxyVersionRead && bridgeGatedGroups.length > 0) {
       proxyVersion = await readProxyVersion();
-      routingGroupModels = discoverRoutingGroups(groupRows, knownRoutes, proxyVersion);
+      routingGroupModels = listed(discoverRoutingGroups(groupRows, knownRoutes, proxyVersion));
     }
     models = [...models, ...routingGroupModels];
-    reportRoutingGroupMergedMetadata(
-      report,
-      routingGroupModels.map((model) => model.id),
-    );
+    if (process.env.LITELLM_VERBOSE_DISCOVERY === "1") {
+      reportRoutingGroupMergedMetadata(
+        report,
+        routingGroupModels.map((model) => model.id),
+      );
+    }
     reportWithheldToolRepair(report, withheldRepairRoutes);
     if (!proxyVersion) reportUnreadProxyVersion(report, versionGatedRoutes);
     models = deduplicateModels(models);
@@ -1742,9 +1783,16 @@ export async function discoverModels(
     const imageModels = [...groups.entries()]
       .map(([route, group]) => mapFromImageModelInfoGroup(route, group))
       .filter((model): model is DiscoveredImageModel => model !== undefined);
-    // Decision routes are a separate operation in Pi; the chat reducer withholds their modes.
+    // Decision routes are a separate operation in Pi; the chat reducer withholds their modes. Whether
+    // one takes images depends on the proxy release, so such a route asks for the version when
+    // nothing has yet. No chat route above depended on it then, so they stay as reduced.
+    const imageGatedClassifiers = [...groups.entries()]
+      .filter(([route, group]) => classifierImagesAwaitProxyVersion(route, group))
+      .map(([route]) => route);
+    if (!proxyVersionRead && imageGatedClassifiers.length > 0) proxyVersion = await readProxyVersion();
+    if (!proxyVersion) reportUnreadClassifierVersion(report, imageGatedClassifiers);
     const classifierModels = [...groups.entries()]
-      .map(([route, group]) => mapFromClassifierModelInfoGroup(route, group))
+      .map(([route, group]) => mapFromClassifierModelInfoGroup(route, group, proxyVersion))
       .filter((model): model is DiscoveredClassifierModel => model !== undefined);
     return {
       source: "model_info",

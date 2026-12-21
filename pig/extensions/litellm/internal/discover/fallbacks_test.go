@@ -34,6 +34,16 @@ func fbStatus(status int) http.HandlerFunc { return jsonResponse(status, map[str
 // fbData wraps rows in a `{"data":[...]}` envelope (also the /v1/models shape).
 func fbData(rows ...string) http.HandlerFunc { return fbOK(string(modelInfoBody(rows...))) }
 
+// fbListed is a `/v1/models` reply listing ids: a routing group is published only when the
+// credential lists it.
+func fbListed(ids ...string) http.HandlerFunc {
+	rows := make([]string, len(ids))
+	for i, id := range ids {
+		rows[i] = fmt.Sprintf(`{"id":%q}`, id)
+	}
+	return fbData(rows...)
+}
+
 // fbHealth serves a /health body listing the given entries.
 func fbHealth(entries ...string) http.HandlerFunc {
 	return fbOK(`{"healthy_endpoints":[` + strings.Join(entries, ",") + `]}`)
@@ -1363,6 +1373,7 @@ func TestFallbacks_VersionGateGatesAChatRoutingGroupsToolRequestReasoning(t *tes
 		t.Run(tc.label, func(t *testing.T) {
 			result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
 				"/model/info": fbData(fbExistingRoute),
+				"/v1/models":  fbListed("existing", "pooled", "pooled-2", "responses-only", "no-carrier"),
 				"/model_group/info": fbData(
 					fbReasoningGroup("pooled", ""),
 					fbReasoningGroup("pooled-2", ""),
@@ -1393,6 +1404,7 @@ func TestFallbacks_VersionGateGatesAChatRoutingGroupsToolRequestReasoning(t *tes
 func TestFallbacks_VersionGateDoesNotAskForTheVersionWhenNoRoutingGroupsReasoningDependsOnIt(t *testing.T) {
 	_, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
 		"/model/info": fbData(fbExistingRoute),
+		"/v1/models":  fbListed("existing", "plain", "responses-only"),
 		"/model_group/info": fbData(
 			`{"model_group":"plain","mode":"chat"}`,
 			fbReasoningGroup("responses-only", `,"supported_endpoints":["/v1/responses"]`)),
@@ -1404,9 +1416,24 @@ func TestFallbacks_VersionGateDoesNotAskForTheVersionWhenNoRoutingGroupsReasonin
 	}
 }
 
+func TestFallbacks_VersionGateDoesNotAskForTheVersionOnBehalfOfARoutingGroupV1ModelsDoesNotList(t *testing.T) {
+	result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+		"/model/info":       fbData(fbExistingRoute),
+		"/v1/models":        fbListed("existing"),
+		"/model_group/info": fbData(fbReasoningGroup("unlisted", "")),
+		fbVersionProbe:      fbVersionReply("1.100.3"),
+	})
+
+	fbExpectStrings(t, fbIDs(result.Models), "existing")
+	if got := fbCount(proxy.Requests(), fbVersionProbe); got != 0 {
+		t.Fatalf("version probes = %d", got)
+	}
+}
+
 func TestFallbacks_VersionGateNamesAChatRoutingGroupThatKeepsTheDropWhenTheProxyReportsNoVersion(t *testing.T) {
 	_, stderr := fbDiscover(t, map[string]http.HandlerFunc{
 		"/model/info":       fbData(fbExistingRoute),
+		"/v1/models":        fbListed("existing", "pooled"),
 		"/model_group/info": fbData(fbReasoningGroup("pooled", "")),
 		fbVersionProbe:      fbVersionReply(""),
 	})
