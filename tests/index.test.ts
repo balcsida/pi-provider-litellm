@@ -2946,11 +2946,12 @@ describe("direct OIDC login", () => {
 
     it("slows polling after a request that did not complete", async () => {
       // The 503 is transient, so the 1 second interval doubles to 2 and the next wait runs past the
-      // 3 second deadline. Without the backoff it would poll a second time at the original pace.
+      // deadline. Without the backoff it would poll a second time at the original pace. The deadline sits
+      // half a second from both, because a timer can fire a millisecond early.
       let polls = 0;
       const { error } = await runOidcLogin({
         ...base,
-        device: deviceWith({ interval: 1, expires_in: 3 }),
+        device: deviceWith({ interval: 1, expires_in: 2.5 }),
         token: () => {
           polls += 1;
           return jsonResponse(503, {});
