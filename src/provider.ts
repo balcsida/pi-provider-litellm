@@ -1,3 +1,5 @@
+// A namespace import: omp has no `createProvider`, and never calls it, but it does load this module.
+import * as piAi from "@earendil-works/pi-ai";
 import {
   type AnyModel,
   type Api,
@@ -8,7 +10,6 @@ import {
   type ClassifierOptions,
   type ClassifierResult,
   type Credential,
-  createProvider,
   getCurrentTools,
   type ImageApi,
   type ImageModel,
@@ -259,7 +260,7 @@ export function createLiteLLMProvider(options: LiteLLMProviderOptions): Provider
     }
     return available;
   };
-  const provider = createProvider<LiteLLMApi>({
+  const provider = piAi.createProvider<LiteLLMApi>({
     id: options.id,
     name: options.name,
     baseUrl: options.baseUrl,

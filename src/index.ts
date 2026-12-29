@@ -238,7 +238,7 @@ export function parseProviderEnvVars(env: NodeJS.ProcessEnv): Record<string, Par
   return result;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -345,7 +345,7 @@ function cleanConfig(raw: string | undefined): string | undefined {
   return trimmed && trimmed !== "undefined" ? trimmed : undefined;
 }
 
-function resolveCredentialRoot(
+export function resolveCredentialRoot(
   definition: ProviderDefinition,
   credential?: Credential,
   requestBaseUrl?: string,
@@ -365,7 +365,7 @@ function resolveCredentialRoot(
   return baseUrl ? normalizeBaseUrl(baseUrl, definition.allowInsecureHttp) : undefined;
 }
 
-function requireCredentialRoot(root: string | undefined, providerName: string): string {
+export function requireCredentialRoot(root: string | undefined, providerName: string): string {
   if (!root) throw new Error(`no LiteLLM base URL for ${providerName}. Run /login litellm or set env vars.`);
   if (isPlaceholderHost(new URL(root).hostname)) {
     throw new Error(`placeholder LiteLLM base URL for ${providerName}. Run /login litellm or set env vars.`);
@@ -610,7 +610,7 @@ function parseCustomHeaders(raw: string | undefined): Record<string, string> | u
   }
 }
 
-function resolveHeaders(definition: ProviderDefinition): Record<string, string> | undefined {
+export function resolveHeaders(definition: ProviderDefinition): Record<string, string> | undefined {
   const rawHeaders =
     definition.headers ??
     (definition.envPrefix ? process.env[`${definition.envPrefix}_HEADERS`] : undefined) ??
@@ -626,7 +626,7 @@ const warnedCustomerClaims = new Set<string>();
  * Names the signed-in user to LiteLLM's customer tracking, from the first `customerClaim` the JWT credential carries.
  * Off unless configured: a proxy can budget customers, or refuse one it does not know. A configured header wins.
  */
-function withCustomerHeader(
+export function withCustomerHeader(
   definition: ProviderDefinition,
   apiKey: string,
   headers: Record<string, string> | undefined,
@@ -733,7 +733,7 @@ export async function resolveCredentials(
   };
 }
 
-function getDiscoveryTimeoutMs(): number {
+export function getDiscoveryTimeoutMs(): number {
   const raw = process.env[ENV_TIMEOUT];
   if (raw === undefined) return DEFAULT_TIMEOUT_MS;
   const parsed = Number.parseInt(raw, 10);
@@ -741,7 +741,7 @@ function getDiscoveryTimeoutMs(): number {
   return parsed;
 }
 
-function isOffline(): boolean {
+export function isOffline(): boolean {
   return process.env[ENV_OFFLINE] === "1";
 }
 
@@ -775,7 +775,7 @@ async function readBodyPrefix(response: Response, limit = 64 * 1024): Promise<st
  * Without a cache path and with refresh suppressed, discovery reads neither the models.dev
  * network nor a cache left by an earlier release; Pi's own catalog still applies.
  */
-function modelsDevDiscoveryOptions(): Pick<DiscoveryOptions, "modelsDev" | "modelsDevCachePath"> {
+export function modelsDevDiscoveryOptions(): Pick<DiscoveryOptions, "modelsDev" | "modelsDevCachePath"> {
   if (process.env[ENV_MODELS_DEV] !== "1") return { modelsDev: false };
   return { modelsDev: !isHostOffline(), modelsDevCachePath: join(getAgentDir(), MODELS_DEV_CACHE_FILENAME) };
 }
@@ -790,7 +790,7 @@ function getSeedTimeoutMs(): number {
   return Math.min(getDiscoveryTimeoutMs(), SEED_TIMEOUT_MS);
 }
 
-function isVerboseDiscovery(): boolean {
+export function isVerboseDiscovery(): boolean {
   return process.env[ENV_VERBOSE_DISCOVERY] === "1";
 }
 
@@ -1091,7 +1091,10 @@ async function promptBaseUrl(interaction: AuthInteraction, definition: ProviderD
   return normalizeBaseUrl(rawBaseUrl, definition.allowInsecureHttp);
 }
 
-async function loginApiKey(interaction: AuthInteraction, definition: ProviderDefinition): Promise<ApiKeyCredential> {
+export async function loginApiKey(
+  interaction: AuthInteraction,
+  definition: ProviderDefinition,
+): Promise<ApiKeyCredential> {
   const baseUrl = await promptBaseUrl(interaction, definition);
   const key = (await interaction.prompt({ type: "secret", message: "Enter API key:" })).trim();
   if (!key) throw new Error("Both base URL and API key are required");
@@ -2029,7 +2032,10 @@ async function promptOidcConfig(
   });
 }
 
-async function loginOAuth(interaction: AuthInteraction, definition: ProviderDefinition): Promise<OAuthCredential> {
+export async function loginOAuth(
+  interaction: AuthInteraction,
+  definition: ProviderDefinition,
+): Promise<OAuthCredential> {
   const configured = definition.oidc === undefined ? undefined : parseOidcConfig(definition.oidc);
   const baseUrl = await promptBaseUrl(interaction, definition);
   // Direct OIDC sends nothing to the proxy. The IdP is never derived from it either: the proxy's own OAuth
@@ -2086,7 +2092,7 @@ async function refreshWithBackoff(
   return { ...credentials, ...result.token };
 }
 
-async function refreshLiteLLM(
+export async function refreshLiteLLM(
   credentials: OAuthCredentials,
   definition: ProviderDefinition,
   signal?: AbortSignal,

@@ -1,4 +1,24 @@
+import type { Usage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/** `usage` with the cost LiteLLM billed, split over the token kinds by their share of the tokens. */
+export function withResponseCost<T extends Pick<Usage, "input" | "output" | "cacheRead" | "cacheWrite">>(
+  usage: T,
+  totalCost: number,
+): T & Pick<Usage, "cost"> {
+  const totalTokens = usage.input + usage.output + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
+  const fraction = (tokens: number): number => (totalTokens > 0 ? tokens / totalTokens : 0);
+  return {
+    ...usage,
+    cost: {
+      input: totalCost * fraction(usage.input),
+      output: totalCost * fraction(usage.output),
+      cacheRead: totalCost * fraction(usage.cacheRead ?? 0),
+      cacheWrite: totalCost * fraction(usage.cacheWrite ?? 0),
+      total: totalCost,
+    },
+  };
+}
 
 export function setupLiteLLMCostTracking(pi: ExtensionAPI, providerNames: string[]): void {
   const knownProviders = new Set(providerNames);
@@ -31,22 +51,6 @@ export function setupLiteLLMCostTracking(pi: ExtensionAPI, providerNames: string
     if (totalCost === undefined) return;
     pendingResponseCosts.delete(event.message.provider);
 
-    const totalTokens = usage.input + usage.output + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
-    const fraction = (tokens: number): number => (totalTokens > 0 ? tokens / totalTokens : 0);
-    return {
-      message: {
-        ...event.message,
-        usage: {
-          ...usage,
-          cost: {
-            input: totalCost * fraction(usage.input),
-            output: totalCost * fraction(usage.output),
-            cacheRead: totalCost * fraction(usage.cacheRead ?? 0),
-            cacheWrite: totalCost * fraction(usage.cacheWrite ?? 0),
-            total: totalCost,
-          },
-        },
-      },
-    };
+    return { message: { ...event.message, usage: withResponseCost(usage, totalCost) } };
   });
 }
