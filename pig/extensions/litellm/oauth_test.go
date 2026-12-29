@@ -1533,6 +1533,55 @@ func TestDirectOIDCLogin(t *testing.T) {
 
 // ---- direct OIDC login entered at login -------------------------------------------------------------------
 
+func TestOIDCAccessTokenBearer(t *testing.T) {
+	const clientID = "example-client-id"
+	oidc := map[string]any{"issuer": "ISSUER", "clientId": clientID, "bearer": "access_token"}
+
+	t.Run("stores the access token with the lifetime the IdP reports", func(t *testing.T) {
+		before := time.Now().UnixMilli()
+		run := runOidcLogin(t, oidcOptions{hasOIDC: true, oidc: oidc, tokenBody: map[string]any{"expires_in": 300}})
+		if run.err != nil {
+			t.Fatal(run.err)
+		}
+		if run.credential.Access != "idp-access-token" || run.credential.Refresh != "refresh-new" ||
+			extra(t, run.credential, "subject") != "user-123" || extra(t, run.credential, "bearer") != "access_token" {
+			t.Errorf("credential = %+v", run.credential)
+		}
+		if expires := int64(run.credential.ExpiresMillis()); expires < before+300_000 || expires > time.Now().UnixMilli()+300_000 {
+			t.Errorf("expires = %d", expires)
+		}
+	})
+
+	t.Run("falls back to the access token's own expiry", func(t *testing.T) {
+		exp := time.Now().Unix() + 1800
+		run := runOidcLogin(t, oidcOptions{hasOIDC: true, oidc: oidc, tokenBody: map[string]any{"access_token": idToken(map[string]any{"exp": exp}), "expires_in": nil}})
+		if run.err != nil || run.credential.ExpiresMillis() != float64(exp*1000) {
+			t.Errorf("credential = %+v, %v", run.credential, run.err)
+		}
+	})
+
+	for _, c := range []struct {
+		name    string
+		options oidcOptions
+		message string
+	}{
+		// The id_token still proves who signed in, although it is not the bearer.
+		{"an id_token for another client", oidcOptions{claims: map[string]any{"aud": "other"}}, "OIDC id_token has invalid aud"},
+		{"a login without an id_token", oidcOptions{tokenBody: map[string]any{"id_token": nil}}, "no valid id_token"},
+		{"a missing access token", oidcOptions{tokenBody: map[string]any{"access_token": nil}}, "no valid access_token"},
+		{"a token that is not a bearer", oidcOptions{tokenBody: map[string]any{"token_type": "DPoP"}}, "no valid access_token"},
+		{"an opaque token without a lifetime", oidcOptions{tokenBody: map[string]any{"expires_in": nil}}, "no valid access_token"},
+		{"an expired token", oidcOptions{tokenBody: map[string]any{"expires_in": 0}}, "no valid access_token"},
+	} {
+		t.Run("rejects "+c.name, func(t *testing.T) {
+			c.options.hasOIDC, c.options.oidc = true, oidc
+			if run := runOidcLogin(t, c.options); run.err == nil || !strings.Contains(run.err.Error(), c.message) {
+				t.Errorf("error = %v, want %q", run.err, c.message)
+			}
+		})
+	}
+}
+
 func TestOIDCDeviceCode(t *testing.T) {
 	const clientID = "example-client-id"
 	device := func(w http.ResponseWriter, r *http.Request) {
@@ -1840,6 +1889,42 @@ func TestOIDCRefresh(t *testing.T) {
 	fresh := func(issuer, sub string, lifetime int64) string {
 		return idToken(map[string]any{"iss": issuer, "aud": clientID, "sub": sub, "exp": testNow/1000 + lifetime})
 	}
+
+	withAccessToken := func(credential *ai.Credential) { setExtra(credential, "bearer", "access_token") }
+	for _, c := range []struct{ name, sub string }{{"without an id_token", ""}, {"with the same user's id_token", "user-123"}} {
+		t.Run("rotates an access token bearer "+c.name, func(t *testing.T) {
+			idp, issuer := setup(t)
+			body := map[string]any{"access_token": "access-new", "token_type": "Bearer", "expires_in": 300}
+			if c.sub != "" {
+				body["id_token"] = fresh(issuer, c.sub, 3600)
+			}
+			idp.handle("/token", jsonHandler(200, body))
+			refreshed, err := refreshOf(t, credentialFor(issuer, withAccessToken))
+			if err != nil || refreshed.Access != "access-new" || refreshed.Refresh != "refresh-old" || refreshed.ExpiresMillis() != float64(testNow+300_000) ||
+				extra(t, refreshed, "subject") != "user-123" || extra(t, refreshed, "bearer") != "access_token" {
+				t.Fatalf("refreshed = %+v, %v", refreshed, err)
+			}
+		})
+	}
+
+	t.Run("rejects an access token refreshed for another user", func(t *testing.T) {
+		idp, issuer := setup(t)
+		idp.handle("/token", jsonHandler(200, map[string]any{"access_token": "access-new", "token_type": "Bearer", "expires_in": 300, "id_token": fresh(issuer, "user-456", 3600)}))
+		if _, err := refreshOf(t, credentialFor(issuer, withAccessToken)); err == nil || err.Error() != "OIDC id_token has invalid sub; run /login litellm again" {
+			t.Errorf("error = %v", err)
+		}
+	})
+
+	t.Run("names the alias whose login a rejected refresh needs", func(t *testing.T) {
+		idp, issuer := setup(t)
+		idp.handle("/token", jsonHandler(400, map[string]any{"error": "invalid_grant"}))
+		definition := defaultDefinition(t)
+		definition.Name = "team-a"
+		_, err := refreshLiteLLM(context.Background(), credentialFor(issuer), definition)
+		if err == nil || err.Error() != "OIDC token exchange rejected (invalid_grant); run /login team-a again" {
+			t.Errorf("error = %v", err)
+		}
+	})
 
 	t.Run("rotates the id_token and refresh token", func(t *testing.T) {
 		idp, issuer := setup(t)
@@ -2292,7 +2377,7 @@ func TestOidcTokenRequiresIssuerClaim(t *testing.T) {
 	oauthTest(t)
 	idp := newRecorder(t, false)
 	idp.handle("/token", jsonHandler(200, map[string]any{"id_token": idToken(map[string]any{"aud": "c", "sub": "s", "exp": time.Now().Unix() + 3600})}))
-	_, failure, err := requestOidcToken(context.Background(), idp.URL+"/token", url.Values{}, expectedIDToken{issuer: "", clientID: "c"}, "")
+	_, failure, err := requestOidcToken(context.Background(), idp.URL+"/token", url.Values{}, expectedOidcToken{issuer: "", clientID: "c"}, "")
 	if err != nil || failure == nil || failure.message != "OIDC id_token has invalid iss" {
 		t.Errorf("failure = %+v, %v", failure, err)
 	}

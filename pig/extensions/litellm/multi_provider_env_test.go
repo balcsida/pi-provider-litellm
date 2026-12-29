@@ -476,20 +476,39 @@ func TestGetProviderDefinitionsWithEnvironmentVariables(t *testing.T) {
 		}
 	})
 
-	t.Run("ensures secondary providers always have oidc: undefined even if configured in settings or JSON", func(t *testing.T) {
+	t.Run("reads an alias's oidc from the global settings files only, never from the environment", func(t *testing.T) {
 		hermeticAgentDir(t)
 		t.Setenv("LITELLM_PROVIDERS_JSON", `{"team-json":{"baseUrl":"https://team-json.example.com","oidc":{"clientId":"xyz","issuer":"https://auth.example.com"}}}`)
 		t.Setenv("LITELLM_PROVIDER_TEAM_ENV_BASE_URL", "https://team-env.example.com")
-		definitions := definitionsFor(`{"providers":{"litellm":{"oidc":{"clientId":"primary","issuer":"https://auth-primary.example.com"}},"team-disk":{"baseUrl":"https://team-disk.example.com","oidc":{"clientId":"disk","issuer":"https://auth.example.com"}}}}`)
+		definitions := definitionsFor(`{"providers":{"litellm":{"oidc":{"clientId":"primary","issuer":"https://auth-primary.example.com"}},"team-disk":{"baseUrl":"https://team-disk.example.com","oidc":{"clientId":"disk","issuer":"https://auth.example.com"}},"team-off":{"oidc":{"clientId":"off","issuer":"https://auth.example.com"},"enableOAuth":false}}}`)
 
 		primary := mustFindDefinition(t, definitions, "litellm")
 		want := map[string]any{"clientId": "primary", "issuer": "https://auth-primary.example.com"}
 		if !primary.HasOIDC || !reflect.DeepEqual(primary.OIDC, want) {
 			t.Fatalf("primary oidc = %v (present %v)", primary.OIDC, primary.HasOIDC)
 		}
-		for _, name := range []string{"team-json", "team-env", "team-disk"} {
-			if definition := mustFindDefinition(t, definitions, name); definition.OIDC != nil || definition.HasOIDC {
-				t.Errorf("%s oidc = %v (present %v)", name, definition.OIDC, definition.HasOIDC)
+		for _, name := range []string{"team-json", "team-env"} {
+			if definition := mustFindDefinition(t, definitions, name); definition.OIDC != nil || definition.HasOIDC || definition.EnableOAuth {
+				t.Errorf("%s oidc = %v (present %v), OAuth %v", name, definition.OIDC, definition.HasOIDC, definition.EnableOAuth)
+			}
+		}
+		// An identity provider implies the login; an explicit false still turns it off.
+		disk := mustFindDefinition(t, definitions, "team-disk")
+		if want := map[string]any{"clientId": "disk", "issuer": "https://auth.example.com"}; !disk.HasOIDC || !reflect.DeepEqual(disk.OIDC, want) || !disk.EnableOAuth {
+			t.Errorf("team-disk = %+v", disk)
+		}
+		if off := mustFindDefinition(t, definitions, "team-off"); off.EnableOAuth {
+			t.Errorf("team-off = %+v", off)
+		}
+	})
+
+	t.Run("reads customerClaim for the default provider and aliases, settings over LITELLM_PROVIDERS_JSON", func(t *testing.T) {
+		hermeticAgentDir(t)
+		t.Setenv("LITELLM_PROVIDERS_JSON", `{"team-json":{"customerClaim":"email"},"team-both":{"customerClaim":"email"}}`)
+		definitions := definitionsFor(`{"providers":{"litellm":{"customerClaim":"sub"},"team-both":{"customerClaim":["upn","email"]}}}`)
+		for name, want := range map[string]any{"litellm": "sub", "team-json": "email", "team-both": []any{"upn", "email"}} {
+			if got := mustFindDefinition(t, definitions, name).CustomerClaim; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s customerClaim = %v, want %v", name, got, want)
 			}
 		}
 	})

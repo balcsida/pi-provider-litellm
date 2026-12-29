@@ -761,7 +761,13 @@ type oidcConfig struct {
 	issuer, clientID, scope string
 	redirectPorts           []int
 	deviceCode              bool
+	bearer                  string // bearerIDToken or bearerAccessToken
 }
+
+const (
+	bearerIDToken     = "id_token"
+	bearerAccessToken = "access_token"
+)
 
 // deviceAuthorizationEndpoint is empty when the IdP advertises none.
 type oidcDiscovery struct {
@@ -816,7 +822,14 @@ func parseOidcConfig(raw any) (oidcConfig, error) {
 		}
 		deviceCode = flag
 	}
-	return oidcConfig{issuer: issuer, clientID: object["clientId"].(string), scope: scope, redirectPorts: ports, deviceCode: deviceCode}, nil
+	bearer := bearerIDToken
+	if value := object["bearer"]; value != nil {
+		if value != bearerIDToken && value != bearerAccessToken {
+			return oidcConfig{}, invalid("oidc.bearer", `"id_token" or "access_token"`)
+		}
+		bearer = value.(string)
+	}
+	return oidcConfig{issuer: issuer, clientID: object["clientId"].(string), scope: scope, redirectPorts: ports, deviceCode: deviceCode, bearer: bearer}, nil
 }
 
 func contains(items []string, want string) bool {
@@ -871,30 +884,27 @@ type oidcToken struct {
 	subject         string
 }
 
-// expectedIDToken is what requestOidcToken checks an id_token against. A nil nonce or subject is not checked.
-type expectedIDToken struct {
-	issuer, clientID string
-	nonce, subject   *string
+// expectedOidcToken is the wanted bearer and what its id_token is checked against. A nil nonce or subject is not
+// checked.
+type expectedOidcToken struct {
+	issuer, clientID, bearer string
+	nonce, subject           *string
 }
 
-// requestOidcToken exchanges a grant for an id_token and checks its claims (OIDC Core §3.1.3.7). The signature
-// is deliberately not verified here: the proxy verifies it against the IdP's JWKS before honouring the bearer,
-// so these checks only stop the extension from storing a token meant for another client or login.
-func requestOidcToken(ctx context.Context, endpoint string, form url.Values, expected expectedIDToken, existingRefresh string) (*oidcToken, *tokenFailure, error) {
-	data, failure, err := postTokenForm(ctx, endpoint, form, nil, "OIDC")
-	if err != nil || failure != nil {
-		return nil, failure, err
-	}
-	idToken, _ := data["id_token"].(string)
+// checkIDToken checks an id_token's claims (OIDC Core §3.1.3.7). The signature is deliberately not verified here:
+// the proxy verifies the bearer against the IdP's JWKS before honouring it, so these checks only stop the extension
+// from storing a token meant for another client or login.
+func checkIDToken(raw any, expected expectedOidcToken) (*oidcToken, *tokenFailure) {
+	idToken, _ := raw.(string)
 	var claims map[string]any
 	if isAuthToken(idToken) {
 		claims = jwtClaims(idToken)
 	}
 	if claims == nil {
-		return nil, &tokenFailure{message: "OIDC token response has no valid id_token"}, nil
+		return nil, &tokenFailure{message: "OIDC token response has no valid id_token"}
 	}
-	invalid := func(claim string) (*oidcToken, *tokenFailure, error) {
-		return nil, &tokenFailure{message: "OIDC id_token has invalid " + claim}, nil
+	invalid := func(claim string) (*oidcToken, *tokenFailure) {
+		return nil, &tokenFailure{message: "OIDC id_token has invalid " + claim}
 	}
 	if issuer, ok := claims["iss"].(string); !ok || issuer != expected.issuer {
 		return invalid("iss")
@@ -931,13 +941,59 @@ func requestOidcToken(ctx context.Context, endpoint string, form url.Values, exp
 	if expected.nonce != nil && !constantTimeEqual(claims["nonce"], *expected.nonce) {
 		return invalid("nonce")
 	}
-	refresh := existingRefresh // the refresh token is optional, and an IdP that does not rotate it keeps the existing one valid
-	if isAuthToken(data["refresh_token"]) {
-		refresh = data["refresh_token"].(string)
+	return &oidcToken{access: idToken, expires: int64(expiresAt), subject: subject}, nil
+}
+
+// accessTokenBearer is the access token as the bearer, opaque to the extension: it expires when the IdP says, or
+// else at its own JWT `exp`.
+func accessTokenBearer(data map[string]any) (access string, expires int64, ok bool) {
+	kind, _ := data["token_type"].(string)
+	if !isAuthToken(data["access_token"]) || !strings.EqualFold(kind, "bearer") {
+		return "", 0, false
+	}
+	access = data["access_token"].(string)
+	current := float64(now().UnixMilli())
+	expiresAt := math.NaN()
+	if seconds, isNumber := data["expires_in"].(float64); isNumber {
+		expiresAt = math.Floor(current + seconds*1000)
+	} else if exp, isNumber := jwtClaims(access)["exp"].(float64); isNumber {
+		expiresAt = math.Floor(exp * 1000)
+	}
+	if !isSafeInteger(expiresAt) || expiresAt <= current {
+		return "", 0, false
+	}
+	return access, int64(expiresAt), true
+}
+
+// requestOidcToken exchanges a grant for the configured bearer. The id_token is checked for either one: it proves
+// who signed in.
+func requestOidcToken(ctx context.Context, endpoint string, form url.Values, expected expectedOidcToken, existingRefresh string) (*oidcToken, *tokenFailure, error) {
+	data, failure, err := postTokenForm(ctx, endpoint, form, nil, "OIDC")
+	if err != nil || failure != nil {
+		return nil, failure, err
+	}
+	useAccessToken := expected.bearer == bearerAccessToken
+	var token *oidcToken
+	// A refresh may omit the id_token (OIDC Core §12.2), which only an access_token bearer can do without.
+	if _, present := data["id_token"]; !present && useAccessToken && expected.subject != nil {
+		token = &oidcToken{subject: *expected.subject}
+	} else if token, failure = checkIDToken(data["id_token"], expected); failure != nil {
+		return nil, failure, nil
 	}
 	// The exact expiry, as for PKCE: PiG already refreshes five minutes before it, and a transient refresh
-	// failure then keeps the id_token until it actually expires.
-	return &oidcToken{access: idToken, refresh: refresh, expires: int64(expiresAt), subject: subject}, nil, nil
+	// failure then keeps the bearer until it actually expires.
+	if useAccessToken {
+		access, expires, ok := accessTokenBearer(data)
+		if !ok {
+			return nil, &tokenFailure{message: "OIDC token response has no valid access_token"}, nil
+		}
+		token.access, token.expires = access, expires
+	}
+	token.refresh = existingRefresh // the refresh token is optional, and an IdP that does not rotate it keeps the existing one valid
+	if isAuthToken(data["refresh_token"]) {
+		token.refresh = data["refresh_token"].(string)
+	}
+	return token, nil, nil
 }
 
 func oidcCredential(token *oidcToken, baseURL string, config oidcConfig, discovery *oidcDiscovery) ai.Credential {
@@ -947,6 +1003,9 @@ func oidcCredential(token *oidcToken, baseURL string, config oidcConfig, discove
 	setExtra(&credential, "clientId", config.clientID)
 	setExtra(&credential, "tokenEndpoint", discovery.tokenEndpoint)
 	setExtra(&credential, "subject", token.subject)
+	if config.bearer == bearerAccessToken { // without it the credential is an id_token
+		setExtra(&credential, "bearer", config.bearer)
+	}
 	// ai.Credential has its own scope field: PiG would move an Extra "scope" there on the next load.
 	credential.Scope = config.scope
 	return credential
@@ -1010,7 +1069,7 @@ func loginOidcDevice(ctx context.Context, interaction ai.AuthInteraction, baseUR
 			"device_code":   {deviceCode},
 			"client_id":     {config.clientID},
 			"code_verifier": {verifier},
-		}, expectedIDToken{issuer: discovery.issuer, clientID: config.clientID}, "")
+		}, expectedOidcToken{issuer: discovery.issuer, clientID: config.clientID, bearer: config.bearer}, "")
 		if err != nil {
 			return ai.Credential{}, err
 		}
@@ -1063,7 +1122,7 @@ func loginOidc(ctx context.Context, interaction ai.AuthInteraction, baseURL stri
 			"redirect_uri":  {callback.RedirectURI},
 			"client_id":     {config.clientID},
 			"code_verifier": {verifier},
-		}, expectedIDToken{issuer: discovery.issuer, clientID: config.clientID, nonce: &nonce}, "")
+		}, expectedOidcToken{issuer: discovery.issuer, clientID: config.clientID, bearer: config.bearer, nonce: &nonce}, "")
 		if err != nil {
 			return ai.Credential{}, err
 		}
@@ -1314,7 +1373,11 @@ func previousOidcConfig(definition providerDefinition, baseURL string) *oidcConf
 	if stored == nil || stored.Type != "oauth" || stored.Flow != oidcFlow || stored.BaseURL != baseURL || stored.Scope == "" {
 		return nil
 	}
-	config, err := parseOidcConfig(map[string]any{"issuer": stored.Issuer, "clientId": stored.ClientID, "scope": stored.Scope})
+	raw := map[string]any{"issuer": stored.Issuer, "clientId": stored.ClientID, "scope": stored.Scope}
+	if stored.Bearer != "" {
+		raw["bearer"] = stored.Bearer
+	}
+	config, err := parseOidcConfig(raw)
 	if err != nil {
 		return nil
 	}
@@ -1430,7 +1493,7 @@ func loginOAuth(ctx context.Context, interaction ai.AuthInteraction, definition 
 // refreshWithBackoff runs request, and after a transient failure of a still-valid credential keeps that
 // credential and skips the next attempts for pkceTransientBackoffMs, keyed by refresh token so one credential's
 // failures never delay another's refresh. request returns the change to apply, a failure, or a cancellation.
-func refreshWithBackoff(credential ai.Credential, request func() (func(*ai.Credential), *tokenFailure, error)) (ai.Credential, error) {
+func refreshWithBackoff(credential ai.Credential, provider string, request func() (func(*ai.Credential), *tokenFailure, error)) (ai.Credential, error) {
 	current := func() float64 { return float64(now().UnixMilli()) }
 	stillValid := func() bool { return current() < credential.ExpiresMillis() }
 	if stillValid() {
@@ -1457,7 +1520,7 @@ func refreshWithBackoff(credential ai.Credential, request func() (func(*ai.Crede
 		if failure.transient {
 			return ai.Credential{}, errors.New(failure.message)
 		}
-		return ai.Credential{}, errors.New(failure.message + "; run /login litellm again")
+		return ai.Credential{}, fmt.Errorf("%s; run /login %s again", failure.message, provider)
 	}
 	refreshed := cloneExtra(credential)
 	apply(&refreshed)
@@ -1474,11 +1537,11 @@ func refreshLiteLLM(ctx context.Context, credential ai.Credential, definition pr
 		return refreshPkce(ctx, credential, definition)
 	// Must precede the `!command` fallthrough below: an IdP refresh token is never executed.
 	case oidcFlow:
-		return refreshOidc(ctx, credential)
+		return refreshOidc(ctx, credential, definition)
 	}
 	if !strings.HasPrefix(credential.Refresh, "!") {
 		if credential.ExpiresMillis() < float64(permanentTokenExpiresAt) {
-			return ai.Credential{}, errors.New("LiteLLM credential cannot be refreshed; run /login litellm again")
+			return ai.Credential{}, fmt.Errorf("LiteLLM credential cannot be refreshed; run /login %s again", definition.Name)
 		}
 		return credential, nil
 	}
@@ -1496,9 +1559,9 @@ func refreshPkce(ctx context.Context, credential ai.Credential, definition provi
 	baseURL, hasBaseURL := extraString(credential, "baseUrl")
 	clientID, _ := extraString(credential, "clientId")
 	if !hasBaseURL || baseURL == "" || !isAuthToken(clientID) || !isAuthToken(credential.Access) || !isAuthToken(credential.Refresh) || !isSafeInteger(credential.ExpiresMillis()) {
-		return ai.Credential{}, errors.New("Invalid LiteLLM PKCE credential; run /login litellm again")
+		return ai.Credential{}, fmt.Errorf("Invalid LiteLLM PKCE credential; run /login %s again", definition.Name)
 	}
-	return refreshWithBackoff(credential, func() (func(*ai.Credential), *tokenFailure, error) {
+	return refreshWithBackoff(credential, definition.Name, func() (func(*ai.Credential), *tokenFailure, error) {
 		root, err := credentialRoot(definition, &credentialInfo{Type: "oauth", BaseURL: baseURL})
 		if err != nil {
 			return nil, nil, err
@@ -1540,24 +1603,25 @@ func refreshPkce(ctx context.Context, credential ai.Credential, definition provi
 	})
 }
 
-func refreshOidc(ctx context.Context, credential ai.Credential) (ai.Credential, error) {
+func refreshOidc(ctx context.Context, credential ai.Credential, definition providerDefinition) (ai.Credential, error) {
 	if !isAuthToken(credential.Refresh) {
-		return ai.Credential{}, errors.New("LiteLLM OIDC credential has no refresh token; run /login litellm again")
+		return ai.Credential{}, fmt.Errorf("LiteLLM OIDC credential has no refresh token; run /login %s again", definition.Name)
 	}
 	storedEndpoint, _ := extraString(credential, "tokenEndpoint")
 	tokenEndpoint, endpointOK := httpsURL(storedEndpoint, true)
 	issuer, hasIssuer := extraString(credential, "issuer")
 	clientID, _ := extraString(credential, "clientId")
 	subject, _ := extraString(credential, "subject")
+	bearer, _ := extraString(credential, "bearer")
 	if !endpointOK || !hasIssuer || !isAuthToken(clientID) || subject == "" || !isSafeInteger(credential.ExpiresMillis()) {
-		return ai.Credential{}, errors.New("Invalid LiteLLM OIDC credential; run /login litellm again")
+		return ai.Credential{}, fmt.Errorf("Invalid LiteLLM OIDC credential; run /login %s again", definition.Name)
 	}
-	return refreshWithBackoff(credential, func() (func(*ai.Credential), *tokenFailure, error) {
+	return refreshWithBackoff(credential, definition.Name, func() (func(*ai.Credential), *tokenFailure, error) {
 		token, failure, err := requestOidcToken(ctx, tokenEndpoint, url.Values{
 			"grant_type":    {"refresh_token"},
 			"refresh_token": {credential.Refresh},
 			"client_id":     {clientID},
-		}, expectedIDToken{issuer: issuer, clientID: clientID, subject: &subject}, credential.Refresh)
+		}, expectedOidcToken{issuer: issuer, clientID: clientID, bearer: bearer, subject: &subject}, credential.Refresh)
 		if err != nil || failure != nil {
 			return nil, failure, err
 		}

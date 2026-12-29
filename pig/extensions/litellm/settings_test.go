@@ -158,13 +158,13 @@ func TestProviderDefinitions(t *testing.T) {
 		}
 	})
 
-	t.Run("only the default provider takes env, ADC, OAuth, oidc and the headers variable", func(t *testing.T) {
+	t.Run("only the default provider takes env, ADC and the headers variable; an alias takes OAuth with its own oidc", func(t *testing.T) {
 		definitions := loadDefinitions(t, `{"litellm":{"providers":{"litellm":{"oidc":{"issuer":"x"}},"alias":{"oidc":{"issuer":"y"}}}}}`)
 		primary, alias := definitions[0], definitions[1]
 		if !primary.UseDefaultEnv || !primary.UseGcloudTokenAuth || !primary.EnableOAuth || primary.OIDC == nil || primary.Headers != "$"+envHeaders {
 			t.Fatalf("default = %+v", primary)
 		}
-		if alias.UseDefaultEnv || alias.UseGcloudTokenAuth || alias.EnableOAuth || alias.OIDC != nil || alias.Headers != nil {
+		if alias.UseDefaultEnv || alias.UseGcloudTokenAuth || !alias.EnableOAuth || alias.OIDC == nil || alias.Headers != nil {
 			t.Fatalf("alias = %+v", alias)
 		}
 	})
@@ -172,7 +172,7 @@ func TestProviderDefinitions(t *testing.T) {
 	t.Run("distinguishes a null oidc setting from an absent one", func(t *testing.T) {
 		withNull := loadDefinitions(t, `{"litellm":{"providers":{"litellm":{"oidc":null},"alias":{"oidc":null}}}}`)
 		absent := loadDefinitions(t, `{"litellm":{"providers":{"litellm":{}}}}`)
-		if !withNull[0].HasOIDC || withNull[1].HasOIDC || absent[0].HasOIDC {
+		if !withNull[0].HasOIDC || !withNull[1].HasOIDC || absent[0].HasOIDC {
 			t.Fatalf("null %+v alias %+v absent %+v", withNull[0], withNull[1], absent[0])
 		}
 	})

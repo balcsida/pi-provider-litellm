@@ -2729,6 +2729,7 @@ describe("direct OIDC login", () => {
     callbackQuery?: (state: string) => string;
     answer?: (prompt: Parameters<AuthInteraction["prompt"]>[0]) => string | undefined;
     storedCredential?: Record<string, unknown>;
+    provider?: string;
   };
 
   function idToken(claims: Record<string, unknown>): string {
@@ -2741,7 +2742,9 @@ describe("direct OIDC login", () => {
     const oidc = "oidc" in options ? options.oidc : { issuer, clientId };
     await writeFile(
       join(agentDir, "settings.json"),
-      JSON.stringify({ litellm: { providers: { litellm: { ...options.providerSettings, oidc } } } }),
+      JSON.stringify({
+        litellm: { providers: { [options.provider ?? "litellm"]: { ...options.providerSettings, oidc } } },
+      }),
     );
     if (options.storedCredential)
       await writeFile(join(agentDir, "auth.json"), JSON.stringify({ litellm: options.storedCredential }));
@@ -2800,7 +2803,8 @@ describe("direct OIDC login", () => {
     });
     const prompts: string[] = [];
     const deviceCodes: unknown[] = [];
-    const login = pi.providers[0]!.auth.oauth!.login(
+    const provider = pi.providers.find(({ id }) => id === (options.provider ?? "litellm"))!;
+    const login = provider.auth.oauth!.login(
       interaction(
         async (prompt) => {
           prompts.push(prompt.message);
@@ -3073,6 +3077,121 @@ describe("direct OIDC login", () => {
     });
   });
 
+  it("signs an alias in with its own identity provider", async () => {
+    const { credential, error, pi, prompts } = await runOidcLogin({ provider: "team-a" });
+
+    expect(error).toBeUndefined();
+    expect(prompts).toEqual(["Enter LiteLLM proxy URL (no trailing /v1):"]);
+    expect(credential).toMatchObject({ flow: "oidc_pkce", issuer, clientId, baseUrl: proxyUrl });
+    // A refresh the IdP rejects sends the user back to this alias's login, not the default provider's.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResponse(400, { error: "invalid_grant" }));
+    const alias = pi.providers.find(({ id }) => id === "team-a")!;
+    await expect(alias.auth.oauth!.refresh(credential!, TEST_SIGNAL)).rejects.toThrow(
+      "OIDC token exchange rejected (invalid_grant); run /login team-a again",
+    );
+  });
+
+  describe("access token bearer (oidc.bearer)", () => {
+    const oidc = { issuer, clientId, bearer: "access_token" };
+    const exp = Math.floor(Date.now() / 1000) + 1800;
+
+    it("stores the access token with the lifetime the IdP reports", async () => {
+      const before = Date.now();
+      const { credential, error } = await runOidcLogin({ oidc, tokenBody: { expires_in: 300 } });
+
+      expect(error).toBeUndefined();
+      expect(credential).toMatchObject({
+        access: "idp-access-token",
+        refresh: "refresh-new",
+        subject: "user-123",
+        bearer: "access_token",
+      });
+      expect(credential!.expires).toBeGreaterThanOrEqual(before + 300_000);
+      expect(credential!.expires).toBeLessThanOrEqual(Date.now() + 300_000);
+    });
+
+    it("falls back to the access token's own expiry", async () => {
+      const { credential } = await runOidcLogin({
+        oidc,
+        tokenBody: { access_token: idToken({ exp }), expires_in: undefined },
+      });
+
+      expect(credential?.expires).toBe(exp * 1000);
+    });
+
+    it.each<[string, OidcLoginOptions, string]>([
+      // The id_token still proves who signed in, although it is not the bearer.
+      ["an id_token for another client", { claims: { aud: "other" } }, "OIDC id_token has invalid aud"],
+      ["a login without an id_token", { tokenBody: { id_token: undefined } }, "no valid id_token"],
+      ["a missing access token", { tokenBody: { access_token: undefined } }, "no valid access_token"],
+      ["a token that is not a bearer", { tokenBody: { token_type: "DPoP" } }, "no valid access_token"],
+      ["an opaque token without a lifetime", { tokenBody: { expires_in: undefined } }, "no valid access_token"],
+      ["an expired token", { tokenBody: { expires_in: 0 } }, "no valid access_token"],
+    ])("rejects %s", async (_name, options, message) => {
+      const { credential, error } = await runOidcLogin({ oidc, ...options });
+
+      expect(credential).toBeUndefined();
+      expect(error?.message).toContain(message);
+    });
+  });
+
+  describe("customer header (customerClaim)", () => {
+    const user = idToken({ sub: "user-123", email: "dev@example.com", name: "Zoë", empty: " " });
+
+    async function authHeaders(settings: Record<string, unknown>, key = user) {
+      const agentDir = await makeAgentDir();
+      await writeFile(
+        join(agentDir, "settings.json"),
+        JSON.stringify({ litellm: { providers: { litellm: { baseUrl: proxyUrl, ...settings } } } }),
+      );
+      process.env.LITELLM_DISCOVERY_TIMEOUT_MS = "0";
+      const extension = await loadExtension(agentDir);
+      const pi = createPi();
+      await extension(pi);
+      const { auth } = pi.providers[0]!;
+      const oauth = await auth.oauth!.toAuth({ type: "oauth", access: key, refresh: "", expires: Date.now() + 1000 });
+      // Compaction hands the resolved key back through the API-key path, which must send the same header.
+      const apiKey = await auth.apiKey!.resolve({
+        ctx: { env: async () => undefined } as never,
+        credential: { type: "api_key", key },
+        signal: TEST_SIGNAL,
+      });
+      expect(apiKey?.auth.headers).toEqual(oauth.headers);
+      return oauth.headers;
+    }
+
+    it.each<[string, Record<string, unknown>, Record<string, string> | undefined]>([
+      ["nothing by default", {}, undefined],
+      ["the claim", { customerClaim: "email" }, { "x-litellm-customer-id": "dev@example.com" }],
+      [
+        "the first usable claim",
+        { customerClaim: ["missing", "empty", "name", "sub"] },
+        { "x-litellm-customer-id": "user-123" },
+      ],
+      [
+        "the claim beside configured headers",
+        { customerClaim: "email", headers: { "x-tenant": "a" } },
+        { "x-tenant": "a", "x-litellm-customer-id": "dev@example.com" },
+      ],
+      [
+        "a configured customer header over the claim",
+        { customerClaim: "email", headers: { "X-LiteLLM-Customer-Id": "team" } },
+        { "X-LiteLLM-Customer-Id": "team" },
+      ],
+    ])("sends %s", async (_name, settings, expected) => {
+      expect(await authHeaders(settings)).toEqual(expected);
+    });
+
+    it("warns once and sends nothing when the credential has no such claim", async () => {
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+
+      expect(await authHeaders({ customerClaim: "email" }, "sk-virtual-key")).toBeUndefined();
+      expect(stderr.mock.calls.filter(([line]) => String(line).includes("customerClaim"))).toEqual([
+        ["LiteLLM (litellm): the credential has no usable customerClaim value; x-litellm-customer-id is not sent.\n"],
+      ]);
+    });
+  });
+
   it("keeps provider headers off IdP requests", async () => {
     const { error, requests } = await runOidcLogin({
       providerSettings: { headers: { "x-provider-secret": "provider-secret" } },
@@ -3225,6 +3344,7 @@ describe("direct OIDC login", () => {
     ["a zero port", { issuer, clientId, redirectPorts: [0] }, "oidc.redirectPorts"],
     ["an out-of-range port", { issuer, clientId, redirectPorts: [8400, 65536] }, "oidc.redirectPorts"],
     ["a fractional port", { issuer, clientId, redirectPorts: [8400.5] }, "oidc.redirectPorts"],
+    ["an unknown bearer", { issuer, clientId, bearer: "refresh_token" }, "oidc.bearer"],
   ])("fails login without reaching LiteLLM when oidc is %s", async (_name, oidc, field) => {
     const { error, requests } = await runOidcLogin({ oidc });
 
@@ -3311,6 +3431,17 @@ describe("direct OIDC login", () => {
       expect(authorizationUrl?.searchParams.get("scope")).toBe("openid offline_access");
     });
 
+    it("keeps the previous login's access token bearer", async () => {
+      const { credential, error } = await runOidcLogin({
+        oidc: undefined,
+        storedCredential: { ...previousLogin, bearer: "access_token" },
+        answer: (prompt) => (prompt.type === "select" ? prompt.options[0]!.id : undefined),
+      });
+
+      expect(error).toBeUndefined();
+      expect(credential).toMatchObject({ access: "idp-access-token", bearer: "access_token" });
+    });
+
     // Enter picks the first option, so a guess here would send the IdP's token elsewhere or drop scopes.
     it.each<[string, Record<string, unknown>]>([
       ["a login to another proxy", { baseUrl: "https://other.example.com" }],
@@ -3383,6 +3514,32 @@ describe("direct OIDC login", () => {
       );
       return { ...result, fetchMock };
     }
+
+    it.each([
+      ["without an id_token", {}],
+      ["with the same user's id_token", { id_token: freshIdToken() }],
+    ])("rotates an access token bearer %s", async (_name, body) => {
+      const credential = oidcCredential({ bearer: "access_token" });
+      const { refreshed, error } = await refreshOidc(credential, () =>
+        jsonResponse(200, { access_token: "access-new", token_type: "Bearer", expires_in: 300, ...body }),
+      );
+
+      expect(error).toBeUndefined();
+      expect(refreshed).toEqual({ ...credential, access: "access-new", expires: now + 300_000 });
+    });
+
+    it("rejects an access token refreshed for another user", async () => {
+      const { error } = await refreshOidc(oidcCredential({ bearer: "access_token" }), () =>
+        jsonResponse(200, {
+          access_token: "access-new",
+          token_type: "Bearer",
+          expires_in: 300,
+          id_token: freshIdToken("user-456"),
+        }),
+      );
+
+      expect(error?.message).toBe("OIDC id_token has invalid sub; run /login litellm again");
+    });
 
     it("rotates the id_token and refresh token", async () => {
       const credential = oidcCredential();

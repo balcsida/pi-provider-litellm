@@ -489,3 +489,78 @@ func TestPlaceholderHostIsCaseInsensitive(t *testing.T) {
 		t.Errorf("mixed-case placeholder root error = %v", err)
 	}
 }
+
+func TestCustomerHeader(t *testing.T) {
+	user := idToken(map[string]any{"sub": "user-123", "email": "dev@example.com", "name": "Zoë", "empty": " "})
+	const root = "https://proxy.example.com"
+	// Compaction hands the resolved key back through the API-key path, which must send the same header.
+	headersOf := func(t *testing.T, definition providerDefinition, key string) map[string]string {
+		t.Helper()
+		flat := func(headers ai.ProviderHeaders) map[string]string {
+			out := map[string]string{}
+			for name, value := range headers {
+				out[name] = *value
+			}
+			return out
+		}
+		hooks := &loginHooks{
+			LoginOAuth: func(context.Context, ai.AuthInteraction, providerDefinition) (ai.Credential, error) {
+				return ai.Credential{}, nil
+			},
+			Refresh: func(_ context.Context, credential ai.Credential, _ providerDefinition) (ai.Credential, error) {
+				return credential, nil
+			},
+		}
+		oauth, err := createProviderAuth(definition, nil, hooks, nil).OAuth.ToAuth(ai.Credential{Type: ai.CredentialOAuth, Access: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apiKey := mustResolve(t, definition, nil, &ai.Credential{Type: ai.CredentialAPIKey, Key: key})
+		if got, want := flat(apiKey.Auth.Headers), flat(oauth.Headers); !equalMaps(got, want) {
+			t.Errorf("API-key path headers = %v, OAuth path %v", got, want)
+		}
+		return flat(oauth.Headers)
+	}
+
+	for _, c := range []struct {
+		name    string
+		claim   any
+		headers any
+		want    map[string]string
+	}{
+		{"nothing by default", nil, nil, map[string]string{}},
+		{"the claim", "email", nil, map[string]string{customerHeader: "dev@example.com"}},
+		{"the first usable claim", []any{"missing", "empty", "name", "sub"}, nil, map[string]string{customerHeader: "user-123"}},
+		{"the claim beside configured headers", "email", map[string]any{"x-tenant": "a"}, map[string]string{"x-tenant": "a", customerHeader: "dev@example.com"}},
+		{"a configured customer header over the claim", "email", map[string]any{"X-LiteLLM-Customer-Id": "team"}, map[string]string{"X-LiteLLM-Customer-Id": "team"}},
+	} {
+		t.Run("sends "+c.name, func(t *testing.T) {
+			hermeticAgentDir(t)
+			definition := defaultDefinition(t)
+			definition.BaseURL, definition.CustomerClaim = root, c.claim
+			if c.headers != nil {
+				definition.Headers = c.headers
+			}
+			if got := headersOf(t, definition, user); !equalMaps(got, c.want) {
+				t.Errorf("headers = %v, want %v", got, c.want)
+			}
+		})
+	}
+
+	t.Run("warns once and sends nothing when the credential has no such claim", func(t *testing.T) {
+		hermeticAgentDir(t)
+		warnedCustomerClaims.Clear()
+		var warnings []string
+		saved := reportDiagnostic
+		reportDiagnostic = func(message string) { warnings = append(warnings, message) }
+		t.Cleanup(func() { reportDiagnostic = saved })
+		definition := defaultDefinition(t)
+		definition.BaseURL, definition.CustomerClaim = root, "email"
+		if got := headersOf(t, definition, "sk-virtual-key"); len(got) != 0 {
+			t.Errorf("headers = %v", got)
+		}
+		if want := "LiteLLM (litellm): the credential has no usable customerClaim value; x-litellm-customer-id is not sent."; len(warnings) != 1 || warnings[0] != want {
+			t.Errorf("warnings = %q", warnings)
+		}
+	})
+}

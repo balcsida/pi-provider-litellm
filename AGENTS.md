@@ -165,7 +165,8 @@
   uses `litellm-models-dev.json` with a 28-day cache window under the Pi agent dir. When it is off, discovery must not
   read that cache either.
 - Pi owns discovered-model persistence in `models-store.json`; this extension does not write a model cache. Legacy `litellm-models.json` model caches are ignored and never deleted. `litellm-models-dev.json` is the models.dev cache and is refreshed in place.
-- Direct OIDC login (`litellm.providers.litellm.oidc`, global settings only; without it, an issuer and client ID
+- Direct OIDC login (`litellm.providers.<name>.oidc`, for the default provider and aliases, from the global settings
+  files only and never the environment, `LITELLM_PROVIDERS_JSON` included; without it, an issuer and client ID
   entered at `/login litellm` or offered again from the stored credential; persisted flow `oidc_pkce`) talks only to
   that IdP: it sends nothing to the proxy, never derives the IdP from proxy metadata, never sends
   `LITELLM_HEADERS` or provider headers to the IdP, uses `redirect: "manual"` with any 3xx a failure, and reports only
@@ -176,6 +177,14 @@
   login prompt, never fall back to it, and never show `verification_uri_complete`. The IdP's `interval` is a minimum
   wait with no upper bound, so honor a larger one instead of polling faster, and every transient failure doubles the
   wait, which covers the connection timeout RFC 8628 requires to slow polling. The Go port mirrors both.
+- `oidc.bearer: "access_token"` changes only which token is stored as the bearer. The id_token stays required and checked
+  at login, and is checked on a refresh that returns one; only an access_token refresh may omit it (OIDC Core §12.2).
+  The access token is opaque: never validate its claims beyond the `exp` fallback for a missing `expires_in`. The
+  stored credential carries `bearer`, so refresh and the previous-login offer keep the token type it was issued with.
+- `customerClaim` sends a claim of the JWT credential as `x-litellm-customer-id`. Keep it opt-in: LiteLLM always honors
+  the header, budgets that customer, and can refuse one it does not know. `withCustomerHeader` adds it where a credential
+  becomes request auth (`toAuth` and both API-key paths), so compaction, image and classifier requests carry it too; do
+  not move it to `before_provider_headers`. A configured header of that name wins. The Go port mirrors both settings.
 - Google ADC is resolved in process through `src/gcloud-token.ts`; there is no helper subprocess and no `src/gcloud-token-cli.ts`. Only `authorized_user` credentials are supported, and service accounts warn and fail closed.
 - `apiKey.check` performs no network call, so it reports credential shape, not mintability. Its source label must mirror the precedence in `resolveCredentials`, so ADC is named whenever a complete ADC file exists; if the refresh token no longer mints, `resolve` falls back and reports the credential it actually used.
 

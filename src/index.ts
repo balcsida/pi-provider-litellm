@@ -96,6 +96,7 @@ type RawProviderSettings = {
   useGcloudTokenAuth?: unknown;
   enableOAuth?: unknown;
   oidc?: unknown;
+  customerClaim?: unknown;
   enableMcp?: unknown;
   mcp?: unknown;
 };
@@ -112,6 +113,8 @@ export type ProviderDefinition = {
   allowInsecureHttp: boolean;
   /** Raw `oidc` setting, validated at login so a bad value never breaks startup. */
   oidc?: unknown;
+  /** Raw `customerClaim` setting: a JWT claim name, or several to try in order. */
+  customerClaim?: unknown;
   envPrefix?: string;
   enableMcp?: boolean;
 };
@@ -616,6 +619,36 @@ function resolveHeaders(definition: ProviderDefinition): Record<string, string> 
   return parseHeaderRecord(rawHeaders);
 }
 
+const CUSTOMER_HEADER = "x-litellm-customer-id";
+const warnedCustomerClaims = new Set<string>();
+
+/**
+ * Names the signed-in user to LiteLLM's customer tracking, from the first `customerClaim` the JWT credential carries.
+ * Off unless configured: a proxy can budget customers, or refuse one it does not know. A configured header wins.
+ */
+function withCustomerHeader(
+  definition: ProviderDefinition,
+  apiKey: string,
+  headers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (definition.customerClaim === undefined || definition.customerClaim === null) return headers;
+  if (Object.keys(headers ?? {}).some((name) => name.toLowerCase() === CUSTOMER_HEADER)) return headers;
+  const claims = jwtClaims(apiKey);
+  for (const name of [definition.customerClaim].flat()) {
+    const value = typeof name === "string" ? claims?.[name] : undefined;
+    // Anything but printable ASCII would make fetch reject the whole request.
+    if (typeof value === "string" && /^[\x20-\x7e]+$/.test(value) && value.trim())
+      return { ...headers, [CUSTOMER_HEADER]: value.trim() };
+  }
+  if (!warnedCustomerClaims.has(definition.name)) {
+    warnedCustomerClaims.add(definition.name);
+    process.stderr.write(
+      `LiteLLM (${definition.name}): the credential has no usable customerClaim value; ${CUSTOMER_HEADER} is not sent.\n`,
+    );
+  }
+  return headers;
+}
+
 async function resolveHeadersFromContext(
   definition: ProviderDefinition,
   env: (name: string) => Promise<string | undefined>,
@@ -809,6 +842,8 @@ type IntermediateProvider = {
   allowInsecureHttp?: boolean;
   useGcloudTokenAuth?: boolean;
   enableOAuth?: boolean;
+  oidc?: unknown;
+  customerClaim?: unknown;
   envPrefix?: string;
   enableMcp?: boolean;
 };
@@ -832,6 +867,7 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
     enableOAuth: true,
     allowInsecureHttp: defaultSettings?.allowInsecureHttp === true,
     oidc: defaultSettings?.oidc,
+    customerClaim: defaultSettings?.customerClaim,
     enableMcp: typeof defaultSettings?.enableMcp === "boolean" ? defaultSettings.enableMcp : primaryEnv?.enableMcp,
   };
 
@@ -857,7 +893,8 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
         headers: normalized.headers,
         allowInsecureHttp: parseBooleanSetting(normalized.allowInsecureHttp),
         useGcloudTokenAuth: parseBooleanSetting(normalized.useGcloudTokenAuth),
-        enableOAuth: parseBooleanSetting(normalized.enableOAuth),
+        enableOAuth: normalized.enableOAuth === undefined ? undefined : parseBooleanSetting(normalized.enableOAuth),
+        customerClaim: normalized.customerClaim,
         enableMcp: typeof normalized.enableMcp === "boolean" ? normalized.enableMcp : undefined,
       });
     }
@@ -895,6 +932,7 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
       allowInsecureHttp: envData?.allowInsecureHttp ?? existing?.allowInsecureHttp,
       useGcloudTokenAuth: envData?.useGcloudTokenAuth ?? existing?.useGcloudTokenAuth,
       enableOAuth: envData?.enableOAuth ?? existing?.enableOAuth,
+      customerClaim: existing?.customerClaim,
       envPrefix: envData?.envPrefix ?? existing?.envPrefix,
       enableMcp: envData?.enableMcp ?? existing?.enableMcp,
     });
@@ -919,6 +957,7 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
       allowInsecureHttp: envData.allowInsecureHttp ?? existing?.allowInsecureHttp,
       useGcloudTokenAuth: envData.useGcloudTokenAuth ?? existing?.useGcloudTokenAuth,
       enableOAuth: envData.enableOAuth ?? existing?.enableOAuth,
+      customerClaim: existing?.customerClaim,
       envPrefix: envData.envPrefix ?? existing?.envPrefix,
       enableMcp: envData.enableMcp ?? existing?.enableMcp,
     });
@@ -962,8 +1001,10 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
         typeof rawRecord.useGcloudTokenAuth === "boolean"
           ? rawRecord.useGcloudTokenAuth
           : (existing?.useGcloudTokenAuth ?? false),
-      enableOAuth:
-        typeof rawRecord.enableOAuth === "boolean" ? rawRecord.enableOAuth : (existing?.enableOAuth ?? false),
+      enableOAuth: typeof rawRecord.enableOAuth === "boolean" ? rawRecord.enableOAuth : existing?.enableOAuth,
+      // Only the global settings files name an identity provider, never the environment.
+      oidc: rawRecord.oidc,
+      customerClaim: rawRecord.customerClaim ?? existing?.customerClaim,
       envPrefix: matchingEnvPrefix,
       enableMcp: typeof rawRecord.enableMcp === "boolean" ? rawRecord.enableMcp : existing?.enableMcp,
     });
@@ -979,9 +1020,11 @@ export function getProviderDefinitions(settings: Record<string, unknown> | undef
       headers: entry.headers,
       useDefaultEnv: false,
       useGcloudTokenAuth: entry.useGcloudTokenAuth ?? false,
-      enableOAuth: entry.enableOAuth ?? false,
+      // An alias with an identity provider is there to be signed in to, unless it says otherwise.
+      enableOAuth: entry.enableOAuth ?? entry.oidc !== undefined,
       allowInsecureHttp: entry.allowInsecureHttp ?? false,
-      oidc: undefined,
+      oidc: entry.oidc,
+      customerClaim: entry.customerClaim,
       envPrefix: entry.envPrefix,
       enableMcp: entry.enableMcp,
     });
@@ -1447,7 +1490,16 @@ async function loginPkce(
   );
 }
 
-type OidcConfig = { issuer: string; clientId: string; scope: string; redirectPorts: number[]; deviceCode: boolean };
+type OidcBearer = "id_token" | "access_token";
+
+type OidcConfig = {
+  issuer: string;
+  clientId: string;
+  scope: string;
+  redirectPorts: number[];
+  deviceCode: boolean;
+  bearer: OidcBearer;
+};
 
 type OidcDiscovery = {
   issuer: string;
@@ -1464,10 +1516,13 @@ type OidcCredentials = OAuthCredentials & {
   tokenEndpoint: string;
   subject: string;
   scope: string;
+  /** Stored only for an access_token login; without it the credential is an id_token. */
+  bearer?: OidcBearer;
 };
 
-type OidcTokenResult =
-  { ok: true; token: { access: string; refresh: string; expires: number; subject: string } } | TokenFailure;
+type OidcToken = { access: string; refresh: string; expires: number; subject: string };
+
+type OidcTokenResult = { ok: true; token: OidcToken } | TokenFailure;
 
 /** An https URL without credentials or fragment, returned verbatim. */
 function httpsUrl(value: unknown, { allowQuery }: { allowQuery: boolean }): string | undefined {
@@ -1498,7 +1553,9 @@ function parseOidcConfig(raw: unknown): OidcConfig {
     throw invalid("oidc.redirectPorts", "an array of port numbers from 1 to 65535");
   const deviceCode = raw.deviceCode ?? false;
   if (typeof deviceCode !== "boolean") throw invalid("oidc.deviceCode", "true or false");
-  return { issuer, clientId: raw.clientId, scope, redirectPorts, deviceCode };
+  const bearer = raw.bearer ?? "id_token";
+  if (bearer !== "id_token" && bearer !== "access_token") throw invalid("oidc.bearer", '"id_token" or "access_token"');
+  return { issuer, clientId: raw.clientId, scope, redirectPorts, deviceCode, bearer };
 }
 
 // IdP requests never carry the proxy's headers: LITELLM_HEADERS and provider headers can hold gateway credentials.
@@ -1542,21 +1599,23 @@ function jwtClaims(token: string): Record<string, unknown> | undefined {
   }
 }
 
+type ExpectedOidcToken = {
+  issuer: string;
+  clientId: string;
+  bearer: OidcBearer;
+  nonce?: string;
+  subject?: string;
+};
+
 /**
- * Exchanges a grant for an id_token and checks its claims (OIDC Core §3.1.3.7). The signature is
- * deliberately not verified here: the proxy verifies it against the IdP's JWKS before honouring the
- * bearer, so these checks only stop Pi from storing a token meant for another client or login.
+ * Checks an id_token's claims (OIDC Core §3.1.3.7). The signature is deliberately not verified here: the
+ * proxy verifies the bearer against the IdP's JWKS before honouring it, so these checks only stop Pi from
+ * storing a token meant for another client or login.
  */
-async function requestOidcToken(
-  endpoint: string,
-  form: URLSearchParams,
-  signal: AbortSignal | undefined,
-  expected: { issuer: string; clientId: string; nonce?: string; subject?: string },
-  existingRefreshToken = "",
-): Promise<OidcTokenResult> {
-  const response = await postTokenForm(endpoint, form, signal, undefined, "OIDC");
-  if (!response.ok) return response;
-  const { id_token: idToken, refresh_token: refreshToken } = response.data;
+function checkIdToken(
+  idToken: unknown,
+  expected: ExpectedOidcToken,
+): { ok: true; access: string; expires: number; subject: string } | TokenFailure {
   const claims = isAuthToken(idToken) ? jwtClaims(idToken) : undefined;
   if (!isAuthToken(idToken) || !claims)
     return { ok: false, transient: false, message: "OIDC token response has no valid id_token" };
@@ -1574,18 +1633,71 @@ async function requestOidcToken(
   const expiresAt = typeof claims.exp === "number" ? Math.floor(claims.exp * 1_000) : NaN;
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return invalid("exp");
   if (expected.nonce !== undefined && !constantTimeEqual(claims.nonce, expected.nonce)) return invalid("nonce");
+  return { ok: true, access: idToken, expires: expiresAt, subject: claims.sub };
+}
+
+/** The access token as the bearer, opaque to Pi: it expires when the IdP says, or else at its own JWT `exp`. */
+function accessTokenBearer(data: Record<string, unknown>): { access: string; expires: number } | undefined {
+  const { access_token: access, token_type: type, expires_in: expiresIn } = data;
+  if (!isAuthToken(access) || typeof type !== "string" || type.toLowerCase() !== "bearer") return undefined;
+  const exp = jwtClaims(access)?.exp;
+  const expires = Math.floor(
+    typeof expiresIn === "number" ? Date.now() + expiresIn * 1_000 : typeof exp === "number" ? exp * 1_000 : NaN,
+  );
+  return Number.isSafeInteger(expires) && expires > Date.now() ? { access, expires } : undefined;
+}
+
+/** Exchanges a grant for the configured bearer. The id_token is checked for either one: it proves who signed in. */
+async function requestOidcToken(
+  endpoint: string,
+  form: URLSearchParams,
+  signal: AbortSignal | undefined,
+  expected: ExpectedOidcToken,
+  existingRefreshToken = "",
+): Promise<OidcTokenResult> {
+  const response = await postTokenForm(endpoint, form, signal, undefined, "OIDC");
+  if (!response.ok) return response;
+  const { data } = response;
+  const useAccessToken = expected.bearer === "access_token";
+  // A refresh may omit the id_token (OIDC Core §12.2), which only an access_token bearer can do without.
+  const identity =
+    useAccessToken && data.id_token === undefined && expected.subject !== undefined
+      ? { ok: true as const, subject: expected.subject }
+      : checkIdToken(data.id_token, expected);
+  if (!identity.ok) return identity;
+  const bearer = useAccessToken ? accessTokenBearer(data) : "access" in identity ? identity : undefined;
+  if (!bearer) return { ok: false, transient: false, message: "OIDC token response has no valid access_token" };
   return {
     ok: true,
     token: {
-      access: idToken,
+      access: bearer.access,
       // The refresh token is optional, and an IdP that does not rotate it keeps the existing one valid.
-      refresh: isAuthToken(refreshToken) ? refreshToken : existingRefreshToken,
+      refresh: isAuthToken(data.refresh_token) ? data.refresh_token : existingRefreshToken,
       // The exact expiry, as for PKCE: Pi already refreshes five minutes before it, and a transient refresh
-      // failure then keeps the id_token until it actually expires.
-      expires: expiresAt,
-      subject: claims.sub,
+      // failure then keeps the bearer until it actually expires.
+      expires: bearer.expires,
+      subject: identity.subject,
     },
   };
+}
+
+function oidcCredential(
+  token: OidcToken,
+  baseUrl: string,
+  config: OidcConfig,
+  discovery: OidcDiscovery,
+): OAuthCredential {
+  const credential: OidcCredentials = {
+    ...token,
+    baseUrl,
+    flow: OIDC_FLOW,
+    issuer: discovery.issuer,
+    clientId: config.clientId,
+    tokenEndpoint: discovery.tokenEndpoint,
+    scope: config.scope,
+    ...(config.bearer === "access_token" ? { bearer: config.bearer } : {}),
+  };
+  return { ...credential, type: "oauth" };
 }
 
 /**
@@ -1650,24 +1762,9 @@ async function loginOidcDevice(
         code_verifier: verifier,
       }),
       interaction.signal,
-      { issuer: discovery.issuer, clientId: config.clientId },
+      { issuer: discovery.issuer, clientId: config.clientId, bearer: config.bearer },
     );
-    if (result.ok) {
-      const credential: OidcCredentials = {
-        type: "oauth",
-        access: result.token.access,
-        refresh: result.token.refresh,
-        expires: result.token.expires,
-        baseUrl,
-        flow: OIDC_FLOW,
-        issuer: discovery.issuer,
-        clientId: config.clientId,
-        tokenEndpoint: discovery.tokenEndpoint,
-        subject: result.token.subject,
-        scope: config.scope,
-      };
-      return { ...credential, type: "oauth" };
-    }
+    if (result.ok) return oidcCredential(result.token, baseUrl, config, discovery);
     if (result.code === "slow_down") intervalMs += 5_000;
     // RFC 8628 requires polling to slow down after a connection timeout, with exponential backoff
     // recommended. Every transient failure here is a request that did not complete, so all back off.
@@ -1714,23 +1811,10 @@ async function loginOidc(interaction: AuthInteraction, baseUrl: string, config: 
           code_verifier: verifier,
         }),
         interaction.signal,
-        { issuer: discovery.issuer, clientId: config.clientId, nonce },
+        { issuer: discovery.issuer, clientId: config.clientId, bearer: config.bearer, nonce },
       );
       if (!result.ok) throw new Error(result.message);
-      const credential: OidcCredentials = {
-        type: "oauth",
-        access: result.token.access,
-        refresh: result.token.refresh,
-        expires: result.token.expires,
-        baseUrl,
-        flow: OIDC_FLOW,
-        issuer: discovery.issuer,
-        clientId: config.clientId,
-        tokenEndpoint: discovery.tokenEndpoint,
-        subject: result.token.subject,
-        scope: config.scope,
-      };
-      return { ...credential, type: "oauth" };
+      return oidcCredential(result.token, baseUrl, config, discovery);
     },
   );
 }
@@ -1901,7 +1985,12 @@ function previousOidcConfig(definition: ProviderDefinition, baseUrl: string): Oi
   )
     return undefined;
   try {
-    return parseOidcConfig({ issuer: stored.issuer, clientId: stored.clientId, scope: stored.scope });
+    return parseOidcConfig({
+      issuer: stored.issuer,
+      clientId: stored.clientId,
+      scope: stored.scope,
+      bearer: stored.bearer,
+    });
   } catch {
     return undefined;
   }
@@ -1978,6 +2067,7 @@ const pkceTransientRefreshBackoff = new Map<string, number>();
 
 async function refreshWithBackoff(
   credentials: OAuthCredentials,
+  providerName: string,
   request: () => Promise<PkceTokenResult | OidcTokenResult>,
 ): Promise<OAuthCredentials> {
   if (Date.now() < credentials.expires) {
@@ -1991,7 +2081,8 @@ async function refreshWithBackoff(
   }
   pkceTransientRefreshBackoff.delete(credentials.refresh);
   // A transient failure leaves the stored credential intact, and a new login would need the same endpoint.
-  if (!result.ok) throw new Error(result.transient ? result.message : `${result.message}; run /login litellm again`);
+  if (!result.ok)
+    throw new Error(result.transient ? result.message : `${result.message}; run /login ${providerName} again`);
   return { ...credentials, ...result.token };
 }
 
@@ -2010,9 +2101,9 @@ async function refreshLiteLLM(
       !isAuthToken(credentials.refresh) ||
       !Number.isSafeInteger(credentials.expires)
     ) {
-      throw new Error("Invalid LiteLLM PKCE credential; run /login litellm again");
+      throw new Error(`Invalid LiteLLM PKCE credential; run /login ${definition.name} again`);
     }
-    return refreshWithBackoff(credentials, () => {
+    return refreshWithBackoff(credentials, definition.name, () => {
       const root = requireCredentialRoot(normalizeBaseUrl(baseUrl, definition.allowInsecureHttp), definition.name);
       canonicalIssuer(root);
       const issuer = new URL(root);
@@ -2037,7 +2128,7 @@ async function refreshLiteLLM(
     const { refresh, issuer, clientId, subject } = credentials;
     const tokenEndpoint = httpsUrl(credentials.tokenEndpoint, { allowQuery: true });
     if (!isAuthToken(refresh))
-      throw new Error("LiteLLM OIDC credential has no refresh token; run /login litellm again");
+      throw new Error(`LiteLLM OIDC credential has no refresh token; run /login ${definition.name} again`);
     if (
       !tokenEndpoint ||
       typeof issuer !== "string" ||
@@ -2046,21 +2137,21 @@ async function refreshLiteLLM(
       !subject ||
       !Number.isSafeInteger(credentials.expires)
     ) {
-      throw new Error("Invalid LiteLLM OIDC credential; run /login litellm again");
+      throw new Error(`Invalid LiteLLM OIDC credential; run /login ${definition.name} again`);
     }
-    return refreshWithBackoff(credentials, () =>
+    return refreshWithBackoff(credentials, definition.name, () =>
       requestOidcToken(
         tokenEndpoint,
         new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: clientId }),
         signal,
-        { issuer, clientId, subject },
+        { issuer, clientId, subject, bearer: credentials.bearer === "access_token" ? "access_token" : "id_token" },
         refresh,
       ),
     );
   }
   if (!credentials.refresh.startsWith("!")) {
     if (credentials.expires < PERMANENT_TOKEN_EXPIRES_AT) {
-      throw new Error("LiteLLM credential cannot be refreshed; run /login litellm again");
+      throw new Error(`LiteLLM credential cannot be refreshed; run /login ${definition.name} again`);
     }
     return credentials;
   }
@@ -2181,7 +2272,7 @@ async function resolveApiKeyAuth(
   return {
     auth: {
       apiKey: creds.apiKey,
-      headers: await resolveHeadersFromContext(definition, ctx.env),
+      headers: withCustomerHeader(definition, creds.apiKey, await resolveHeadersFromContext(definition, ctx.env)),
       baseUrl: pinnedRoot,
     },
     env: normalizedRoot ? { [ENV_BASE_URL]: normalizedRoot } : undefined,
@@ -2271,7 +2362,11 @@ function createProviderAuth(
                 : undefined;
           if (root) {
             return {
-              auth: { apiKey: credential.key, headers: resolveHeaders(definition), baseUrl: root },
+              auth: {
+                apiKey: credential.key,
+                headers: withCustomerHeader(definition, credential.key, resolveHeaders(definition)),
+                baseUrl: root,
+              },
               env: { [ENV_BASE_URL]: root },
               source: "OAuth",
             };
@@ -2296,7 +2391,7 @@ function createProviderAuth(
           }),
           toAuth: async (credential) => ({
             apiKey: credential.access,
-            headers: resolveHeaders(definition),
+            headers: withCustomerHeader(definition, credential.access, resolveHeaders(definition)),
           }),
         }
       : undefined,
