@@ -10,7 +10,7 @@ import {
   resolveBackendIdentity,
   resolveCatalogProvider,
 } from "../src/backend-identity.js";
-import { wildcardMatches } from "../src/discover.js";
+import { fetchModelInfoRows, wildcardMatches } from "../src/discover.js";
 import { prepareLiteLLMRequestPayload } from "../src/index.js";
 import { isResponsesMode } from "../src/model-groups.js";
 import { type ProxyVersion, proxyVersionAtLeast } from "../src/proxy-version.js";
@@ -343,10 +343,7 @@ export async function probeDiscovery(options: ProbeOptions): Promise<ProbeReport
     const rawInfo = snapshot
       ? snapshot.modelInfo
       : discovery.source === "model_info"
-        ? await originalFetch(`${baseUrl.replace(/\/+$/, "")}/model/info`, {
-            headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-            signal: AbortSignal.timeout(30_000),
-          }).then((response) => response.json())
+        ? { data: await fetchModelInfoRows(baseUrl, apiKey, { timeoutMs: 30_000 }) }
         : undefined;
     const rows = rowsFrom(rawInfo);
     // Discovery that fell back to /v1/models or /health is reported from route-only rows; only a

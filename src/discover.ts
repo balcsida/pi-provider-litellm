@@ -1202,6 +1202,37 @@ function listedModelIds(result: { ok: true; data: ModelsListResponse } | { ok: f
   return new Set(rows.flatMap((entry) => wireString(entry?.id) ?? []));
 }
 
+/**
+ * LiteLLM serves this list at both paths. `/model/info` goes first, because a key or gateway limited to named routes
+ * may have only that one; `/v1/model/info` is for a reverse proxy that forwards only `/v1/`, which answers the other
+ * with whatever it has: a 404, a 503 or its own web page. No rows means LiteLLM lists none or neither path can be read.
+ * A server error may be a passing one, so it fails the discovery, unless the other path has the list or refuses the key.
+ */
+export async function fetchModelInfoRows(
+  base: string,
+  apiKey: string,
+  options: DiscoveryOptions,
+): Promise<ModelInfoEntry[]> {
+  let failure: Error | undefined;
+  for (const path of ["/model/info", "/v1/model/info"]) {
+    try {
+      const result = await fetchJson<ModelInfoResponse>(`${base}${path}`, apiKey, options);
+      if (result.ok) {
+        if (Array.isArray(result.data?.data)) return result.data.data;
+      } else if (result.status === 401 || result.status === 403) {
+        failure = undefined;
+      } else if (result.status !== 404) {
+        failure ??= new Error(`${path} returned ${result.status}`);
+      }
+    } catch (error) {
+      // Not JSON is not LiteLLM's answer. Anything else, such as a timeout, would repeat on the other path.
+      if (!(error instanceof SyntaxError)) throw error;
+    }
+  }
+  if (failure) throw failure;
+  return [];
+}
+
 // The endpoint is best effort: a denial, a failed request, or an ingress or error middleware
 // answering 200 with a body that is not the documented envelope yields no rows. Only a cancelled
 // discovery fails.
@@ -1254,8 +1285,12 @@ async function discoverFromHealth(
   const progress = options.silent ? undefined : options.onProgress;
   const report = options.report ?? writeStderr;
   progress?.("Querying /health endpoint...");
-  const healthResult = await fetchJson<HealthResponse>(`${base}/health`, apiKey, options);
-  if (!healthResult.ok) return [];
+  const healthResult = await fetchJson<HealthResponse>(`${base}/health`, apiKey, options).catch((error) => {
+    // A reverse proxy's own web page: no answer from LiteLLM, and it must not hide why `/v1/models` failed.
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  });
+  if (!healthResult?.ok) return [];
   const endpoints = (healthResult.data.healthy_endpoints ?? []).filter((entry) =>
     Boolean(wireString(entry.model)?.trim() || wireString(entry.model_id)?.trim()),
   );
@@ -1577,10 +1612,9 @@ export async function discoverModels(
   const progress = options.silent ? undefined : options.onProgress;
   const report = options.report ?? writeStderr;
   progress?.("Querying /model/info endpoint...");
-  const infoResult = await fetchJson<ModelInfoResponse>(`${base}/model/info`, apiKey, options);
   // An empty `/model/info` list is treated like an unavailable endpoint: some proxies
   // answer 200 with no rows for keys that can still list models through `/v1/models`.
-  const rawInfoEntries = infoResult.ok ? (infoResult.data.data ?? []) : [];
+  const rawInfoEntries = await fetchModelInfoRows(base, apiKey, options);
   // A route whose every deployment is paused publishes nothing, including when
   // `/model_group/info` still lists its name.
   const pausedRoutes = new Set<string>();
@@ -1801,9 +1835,6 @@ export async function discoverModels(
       ...(classifierModels.length > 0 ? { classifierModels } : {}),
       ...(proxyVersion ? { proxyVersion } : {}),
     };
-  }
-  if (!infoResult.ok && ![401, 403, 404].includes(infoResult.status)) {
-    throw new Error(`/model/info returned ${infoResult.status}`);
   }
   progress?.("/model/info unavailable or empty, trying /v1/models...");
   const listResult = await fetchJson<ModelsListResponse>(`${base}/v1/models`, apiKey, options);

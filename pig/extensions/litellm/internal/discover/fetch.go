@@ -165,6 +165,9 @@ type FetchResult[T any] struct {
 	Status int
 }
 
+// errNotJSON reports a 2xx reply whose body is not JSON, the SyntaxError of response.json().
+var errNotJSON = errors.New("LiteLLM response is not valid JSON")
+
 // FetchJSON is fetchJson: a non-2xx reply is a result, a transport or decoding failure is an error.
 func FetchJSON[T any](ctx context.Context, rawURL, apiKey string, options Options) (FetchResult[T], error) {
 	var result FetchResult[T]
@@ -187,7 +190,7 @@ func FetchJSON[T any](ctx context.Context, rawURL, apiKey string, options Option
 		// Like response.json() followed by `data.data ?? []`: only a body that is not JSON at all fails;
 		// valid JSON of another shape yields no data.
 		if !json.Valid(body) {
-			return result, errors.New("LiteLLM response is not valid JSON")
+			return result, errNotJSON
 		}
 		var zero T
 		result.Data = zero

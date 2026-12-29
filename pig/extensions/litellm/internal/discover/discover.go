@@ -5,6 +5,7 @@ package discover
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -277,6 +278,33 @@ type routingGroupKnown struct {
 	existingIDs    map[string]bool
 }
 
+// fetchModelInfoRows is fetchModelInfoRows. LiteLLM serves this list at both paths. `/model/info` goes first, because a
+// key or gateway limited to named routes may have only that one; `/v1/model/info` is for a reverse proxy that forwards
+// only `/v1/`, which answers the other with whatever it has: a 404, a 503 or its own web page. No rows means LiteLLM
+// lists none or neither path can be read. A server error may be a passing one, so it fails the discovery, unless the
+// other path has the list or refuses the key.
+func fetchModelInfoRows(ctx context.Context, base, apiKey string, options Options) ([]types.ModelInfoEntry, error) {
+	var failure error
+	for _, path := range []string{"/model/info", "/v1/model/info"} {
+		result, err := FetchJSON[types.ModelInfoResponse](ctx, base+path, apiKey, options)
+		switch {
+		case errors.Is(err, errNotJSON):
+			// Not LiteLLM's answer. Any other error, such as a timeout, would repeat on the other path.
+		case err != nil:
+			return nil, err
+		case result.OK:
+			if result.Data.Data != nil {
+				return result.Data.Data, nil
+			}
+		case result.Status == 401 || result.Status == 403:
+			failure = nil
+		case result.Status != 404 && failure == nil:
+			failure = fmt.Errorf("%s returned %d", path, result.Status)
+		}
+	}
+	return nil, failure
+}
+
 type modelGroupRowsResult struct {
 	rows []types.ModelGroupInfoEntry
 	err  error
@@ -329,7 +357,7 @@ func DiscoverModels(ctx context.Context, baseURL, apiKey string, options Options
 		return nil, err
 	}
 	options.progress("Querying /model/info endpoint...")
-	infoResult, err := FetchJSON[types.ModelInfoResponse](ctx, base+"/model/info", apiKey, options)
+	rows, err := fetchModelInfoRows(ctx, base, apiKey, options)
 	if err != nil {
 		return nil, err
 	}
@@ -338,18 +366,15 @@ func DiscoverModels(ctx context.Context, baseURL, apiKey string, options Options
 	// A route whose every deployment is paused publishes nothing, including when
 	// `/model_group/info` still lists its name.
 	pausedRoutes := map[string]bool{}
-	for index := range infoResult.Data.Data {
-		entry := &infoResult.Data.Data[index]
+	for index := range rows {
+		entry := &rows[index]
 		if route := strings.TrimSpace(entry.ModelName); route != "" && isPaused(entry) {
 			pausedRoutes[route] = true
 		}
 	}
-	infoResult.Data.Data = slices.DeleteFunc(infoResult.Data.Data, func(entry types.ModelInfoEntry) bool { return isPaused(&entry) })
-	if infoResult.OK && len(infoResult.Data.Data) > 0 {
-		return discoverFromModelInfo(ctx, base, apiKey, options, infoResult.Data, pausedRoutes)
-	}
-	if !infoResult.OK && !isMissingOrDenied(infoResult.Status) {
-		return nil, fmt.Errorf("/model/info returned %d", infoResult.Status)
+	rows = slices.DeleteFunc(rows, func(entry types.ModelInfoEntry) bool { return isPaused(&entry) })
+	if len(rows) > 0 {
+		return discoverFromModelInfo(ctx, base, apiKey, options, rows, pausedRoutes)
 	}
 	options.progress("/model/info unavailable or empty, trying /v1/models...")
 	listResult, err := FetchJSON[looseRows](ctx, base+"/v1/models", apiKey, options)
@@ -388,7 +413,7 @@ func discoverFromModelInfo(
 	ctx context.Context,
 	base, apiKey string,
 	options Options,
-	info types.ModelInfoResponse,
+	rows []types.ModelInfoEntry,
 	pausedRoutes map[string]bool,
 ) (*types.DiscoveryResult, error) {
 	// Requested now and read after wildcard expansion, so it overlaps the catalog load, the version
@@ -404,7 +429,7 @@ func discoverFromModelInfo(
 		modelGroupRows <- modelGroupRowsResult{rows, err}
 	})
 	var groups orderedGroups[types.ModelInfoEntry]
-	for _, entry := range info.Data {
+	for _, entry := range rows {
 		// A route without a readable public name cannot be grouped or addressed.
 		if entry.ModelName == "" {
 			continue
@@ -728,7 +753,8 @@ func healthDeploymentFor(detail *types.ModelInfoEntry, fallbackRoute, deployment
 func discoverFromHealth(ctx context.Context, base, apiKey string, options Options) ([]types.DiscoveredModel, error) {
 	options.progress("Querying /health endpoint...")
 	healthResult, err := FetchJSON[looseRows](ctx, base+"/health", apiKey, options)
-	if err != nil {
+	// Not JSON is a reverse proxy's own web page: no answer from LiteLLM, and it must not hide why `/v1/models` failed.
+	if err != nil && !errors.Is(err, errNotJSON) {
 		return nil, err
 	}
 	if !healthResult.OK {
