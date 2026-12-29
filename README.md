@@ -470,9 +470,24 @@ headers, so they work for any LiteLLM image deployment (`gpt-image-*`, `dall-e-*
 and are budgeted and logged by the proxy like chat requests. Usage cost comes from LiteLLM's `x-litellm-response-cost`
 header when present; otherwise it is estimated from `input_cost_per_token` and `output_cost_per_image_token` (or
 `output_cost_per_token`). Only routes found through `/model/info` qualify: `/v1/models` and `/health` carry no mode,
-and groups that mix image and other modes, or wildcard routes, are withheld. The prompt is text only; reference images
-need `/v1/images/edits`, which this provider does not call, and backends that answer with image URLs instead of
-base64 data are reported as errors rather than fetched.
+and groups that mix image and other modes, or wildcard routes, are withheld. Backends that answer with image URLs
+instead of base64 data are reported as errors rather than fetched.
+
+To edit or combine images, add them to the input next to the prompt:
+
+```js
+const result = await models.generateImages(painter, {
+  input: [
+    { type: "text", text: "Put this fox in a snowy forest" },
+    { type: "image", data: foxBase64, mimeType: "image/png" },
+  ],
+});
+```
+
+A request with images goes to `/v1/images/edits` as multipart files. A model takes them when every deployment behind its
+route lists `/v1/images/edits` in `supported_endpoints`, or has `mode: "image_edit"`; LiteLLM fills in that list for the
+models it knows, and you can set it under `model_info` for others. For any other route an image returns an error without
+a request. A route of `image_edit` deployments only edits, so the proxy rejects a prompt without an image.
 
 ## Classification
 
@@ -515,9 +530,10 @@ published with `image` input only when every deployment's declared routing (`cus
 | `openai`, `cloudflare` | v1.108.0 |
 | `azure`, `hosted_vllm`, `lm_studio` | v1.109.0 |
 | `gemini`, `vercel_ai_gateway` | v1.111.0 |
+| `typesafe` (only without other adapters in the route) | v1.108.0 |
 
-Every other route stays text-only, including `litellm_proxy`, `nace`, `typesafe` and `openrouter` deployments and
-deployments with no declared routing. Discovery asks the proxy for its version only when a decision route could take
+Every other route stays text-only, including `litellm_proxy`, `nace` and `openrouter` deployments and deployments with
+no declared routing. Discovery asks the proxy for its version only when a decision route could take
 images; if the proxy reports none, those routes stay text-only and discovery says so once per route:
 
 ```text
@@ -527,6 +543,10 @@ LiteLLM discovery: the proxy reported no readable version (x-litellm-version hea
 Images are sent to `/v1/systemone` as data URLs, at most 4 per request, PNG, JPEG or WebP. More images, another type,
 data that is not base64, or any image for a text-only route returns an error without a request. The checks are strict
 because a proxy with `drop_params` set drops an image it cannot pass on and still answers, from the state alone.
+
+TypeSafe routes take PNG and JPEG images in TypeSafe's own form instead: named `assets`, with their names placed before
+your `state`, and the `TypeSafe-Danger-Zone-Images: true` header that opts in to its experimental image input. A route
+that mixes TypeSafe with another adapter stays text-only, because no one form suits both.
 
 ## Optional environment variables
 

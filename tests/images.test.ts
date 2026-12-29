@@ -20,7 +20,7 @@ import { LITELLM_DISCOVERY_VERSION } from "../src/backend-identity.js";
 import { discoverModels } from "../src/discover.js";
 import {
   generateImages,
-  isImageGenerationMode,
+  imageMode,
   LITELLM_IMAGES_API,
   type LiteLLMImageModel,
   mapFromImageModelInfoGroup,
@@ -85,12 +85,24 @@ function imageModel(overrides: Partial<LiteLLMImageModel> = {}): LiteLLMImageMod
 }
 
 describe("image route discovery", () => {
-  it("recognizes only LiteLLM's image_generation mode", () => {
-    expect(isImageGenerationMode("image_generation")).toBe(true);
-    expect(isImageGenerationMode(" IMAGE_GENERATION ")).toBe(true);
-    for (const mode of ["chat", "responses", "embedding", "image_edit", "", undefined, null, 1]) {
-      expect(isImageGenerationMode(mode)).toBe(false);
+  it("recognizes only LiteLLM's image modes", () => {
+    expect(imageMode("image_generation")).toBe("image_generation");
+    expect(imageMode(" IMAGE_EDIT ")).toBe("image_edit");
+    for (const mode of ["chat", "responses", "embedding", "", undefined, null, 1]) {
+      expect(imageMode(mode)).toBeUndefined();
     }
+  });
+
+  it("takes reference images only when every deployment reports /v1/images/edits", () => {
+    const edits = { supported_endpoints: ["/v1/images/generations", "/v1/images/edits"] };
+    const inputOf = (...rows: ModelInfoEntry[]) => mapFromImageModelInfoGroup("img", rows)?.input;
+    expect(inputOf(imageRow("img", edits), imageRow("img", edits))).toEqual(["text", "image"]);
+    expect(inputOf(imageRow("img", edits), imageRow("img"))).toEqual(["text"]);
+    expect(inputOf(imageRow("img", { supported_endpoints: ["/v1/images/generations"] }))).toEqual(["text"]);
+    // The mode alone says so for an edit-only deployment, which LiteLLM often lists without endpoints.
+    expect(inputOf(imageRow("img", { mode: "image_edit" }))).toEqual(["text", "image"]);
+    // A text prompt could reach the deployment that only edits.
+    expect(inputOf(imageRow("img", edits), imageRow("img", { mode: "image_edit" }))).toBeUndefined();
   });
 
   it("maps a unanimous image_generation group to an image model with per-million prices", () => {
@@ -246,6 +258,43 @@ describe("generateImages", () => {
       { apiKey: "k", onPayload: (payload) => ({ ...(payload as object), size: "1024x1024" }) },
     );
     expect(JSON.parse(String(fetchSpy.mock.calls[0]![1]?.body))).toMatchObject({ size: "1024x1024" });
+  });
+
+  it("posts reference images to /images/edits as multipart files", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(jsonResponse(200, { data: [{ b64_json: PNG_B64 }] }, { "x-litellm-response-cost": "0.04" }));
+    const onPayload = vi.fn((payload: unknown) => ({ ...(payload as object), size: "1024x1024", quality: undefined }));
+    const result = await generateImages(
+      imageModel({ input: ["text", "image"] }),
+      {
+        input: [
+          { type: "text", text: "put the fox" },
+          { type: "image", data: PNG_B64, mimeType: "image/png" },
+          { type: "text", text: "in this forest" },
+          { type: "image", data: JPEG_B64, mimeType: "image/jpeg" },
+        ],
+      },
+      { apiKey: "secret", headers: { "Content-Type": "application/json" }, onPayload },
+    );
+    expect(result).toMatchObject({ stopReason: "stop", usage: { cost: { total: 0.04 } } });
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(String(url)).toBe("https://proxy.example/v1/images/edits");
+    // Read back as the proxy would: only a boundary `fetch` chose itself parses.
+    const request = new Request("https://proxy.example", { ...init, method: "POST" });
+    expect(request.headers.get("content-type")).toMatch(/^multipart\/form-data; boundary=/);
+    expect(request.headers.get("authorization")).toBe("Bearer secret");
+    const form = await request.formData();
+    expect([...form.keys()]).toEqual(["model", "prompt", "size", "image", "image"]);
+    expect(form.get("model")).toBe("nano-banana");
+    // The form encoding itself turns a newline in a text field into CRLF.
+    expect(form.get("prompt")).toBe("put the fox\r\n\r\nin this forest");
+    const files = form.getAll("image") as File[];
+    expect(files.map(({ name, type }) => [name, type])).toEqual([
+      ["image-1.png", "image/png"],
+      ["image-2.jpeg", "image/jpeg"],
+    ]);
+    expect(Buffer.from(await files[1]!.arrayBuffer())).toEqual(Buffer.from(JPEG_B64, "base64"));
   });
 
   it.each([

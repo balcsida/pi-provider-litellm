@@ -1,4 +1,4 @@
-export const LITELLM_DISCOVERY_VERSION = 19 as const;
+export const LITELLM_DISCOVERY_VERSION = 20 as const;
 
 export type BackendFamily = "claude" | "deepseek" | "gemini" | "kimi" | "openai";
 

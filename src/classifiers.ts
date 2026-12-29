@@ -15,13 +15,16 @@ import type { ModelInfoEntry } from "./types.js";
 export const LITELLM_DECISIONS_API = "litellm-decisions" as const;
 export type LiteLLMDecisionsApi = typeof LITELLM_DECISIONS_API;
 
-export type DiscoveredClassifierModel = Omit<ClassifierModel<LiteLLMDecisionsApi>, "provider" | "baseUrl"> & {
+type ClassifierMetadata = {
   litellmDiscoveryVersion?: typeof LITELLM_DISCOVERY_VERSION;
+  /** Set when the route takes images as TypeSafe's named `assets` instead of an `images` list. */
+  litellmImageAssets?: true;
 };
 
-export type LiteLLMClassifierModel = ClassifierModel<LiteLLMDecisionsApi> & {
-  litellmDiscoveryVersion?: typeof LITELLM_DISCOVERY_VERSION;
-};
+export type DiscoveredClassifierModel = Omit<ClassifierModel<LiteLLMDecisionsApi>, "provider" | "baseUrl"> &
+  ClassifierMetadata;
+
+export type LiteLLMClassifierModel = ClassifierModel<LiteLLMDecisionsApi> & ClassifierMetadata;
 
 const DECISION_MODES = new Set(["evaluation", "decisions"]);
 const DECISION_ENDPOINTS = new Set(["/v1/systemone", "/v1/decisions"]);
@@ -46,7 +49,7 @@ export function isDecisionDeployment(entry: ModelInfoEntry): boolean {
  * and `/model/info` reports nothing about it. With `drop_params` set, the proxy drops the images an
  * adapter cannot take and answers from the state alone, so an adapter is listed only when it takes
  * them for every model. `nace` decides per model, `litellm_proxy` forwards to a proxy this one
- * cannot see, `typesafe` wants an opt-in header and `openrouter` takes none.
+ * cannot see and `openrouter` takes none.
  */
 const IMAGE_ADAPTER_FLOORS: Readonly<Record<string, ProxyVersionFloor>> = {
   openai: [1, 108, 0],
@@ -57,6 +60,9 @@ const IMAGE_ADAPTER_FLOORS: Readonly<Record<string, ProxyVersionFloor>> = {
   gemini: [1, 111, 0],
   vercel_ai_gateway: [1, 111, 0],
 };
+
+/** Adapters that refuse an `images` list and take named `assets` with an opt-in header, for every model. */
+const ASSET_ADAPTER_FLOORS: Readonly<Record<string, ProxyVersionFloor>> = { typesafe: [1, 108, 0] };
 
 // A version past every floor, for asking whether any release would grant a group image input.
 const EVERY_FLOOR: ProxyVersion = { major: Number.MAX_SAFE_INTEGER, minor: 0, patch: 0, prerelease: false };
@@ -93,13 +99,18 @@ export function mapFromClassifierModelInfoGroup(
   );
   const contextWindow = Math.min(...declared, ...(declared.length < windows.length ? [defaultContextWindow()] : []));
   // Any deployment can answer, so every one's declared routing must name an adapter that takes
-  // images on this release. An unknown version meets no floor and keeps the route text-only.
-  const imageAdapters = new Set(
-    Object.entries(IMAGE_ADAPTER_FLOORS)
-      .filter(([, floor]) => proxyVersionAtLeast(proxyVersion, floor))
-      .map(([adapter]) => adapter),
-  );
-  const takesImages = deployments.every((entry) => routesOnlyThrough(entry, imageAdapters));
+  // images, in the same form, on this release. An unknown version meets no floor and keeps the
+  // route text-only.
+  const routesOnlyToAdapters = (floors: Readonly<Record<string, ProxyVersionFloor>>): boolean => {
+    const adapters = new Set(
+      Object.entries(floors)
+        .filter(([, floor]) => proxyVersionAtLeast(proxyVersion, floor))
+        .map(([adapter]) => adapter),
+    );
+    return deployments.every((entry) => routesOnlyThrough(entry, adapters));
+  };
+  const takesAssets = routesOnlyToAdapters(ASSET_ADAPTER_FLOORS);
+  const takesImages = takesAssets || routesOnlyToAdapters(IMAGE_ADAPTER_FLOORS);
   return {
     type: "classifier",
     id: route,
@@ -113,6 +124,7 @@ export function mapFromClassifierModelInfoGroup(
       cacheWrite: 0,
     },
     contextWindow,
+    ...(takesAssets ? { litellmImageAssets: true as const } : {}),
     litellmDiscoveryVersion: LITELLM_DISCOVERY_VERSION,
   };
 }
@@ -153,26 +165,46 @@ function parseAnswer(model: string, id: string, type: "choice" | "score" | "bool
 
 const MAX_IMAGES = 4;
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const ASSET_FORMATS: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpeg" };
+/** Without it LiteLLM refuses the assets, or drops them and answers anyway under `drop_params`. */
+const ASSET_HEADERS = { "typesafe-danger-zone-images": "true" };
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 // With `drop_params` set, LiteLLM drops an image it cannot pass on (an adapter without image
 // support, a media type the adapter refuses, a malformed data URL) and still answers, from the
 // state alone. Whatever it could drop is refused here instead. The count and the media types are
-// the tightest any listed adapter has (Cloudflare's), and Pi's own for System One data URLs.
-function imageDataUrls(model: Pick<LiteLLMClassifierModel, "id" | "input">, images: readonly ImageContent[]): string[] {
+// the tightest any listed adapter has (Cloudflare's), and Pi's own for System One data URLs. TypeSafe
+// takes PNG and JPEG assets, and each must be named in the state, where Pi puts the names first too.
+function imageParams(
+  model: Pick<LiteLLMClassifierModel, "id" | "input" | "litellmImageAssets">,
+  images: readonly ImageContent[],
+  state: unknown,
+): Record<string, unknown> {
   const refuse = (reason: string): Error => new Error(`LiteLLM classifier ${model.id} ${reason}`);
   if (!model.input.includes("image")) {
     throw refuse("takes text state only; images are not sent to /v1/systemone");
   }
   if (images.length > MAX_IMAGES) throw refuse(`accepts at most ${MAX_IMAGES} images, got ${images.length}`);
-  return images.map((image) => {
-    if (!IMAGE_TYPES.has(image.mimeType)) throw refuse(`accepts PNG, JPEG and WebP images, got ${image.mimeType}`);
-    // Padded base64 comes in groups of four characters.
-    if (!BASE64.test(image.data) || image.data.length % 4 !== 0) {
-      throw refuse("was given an image that is not base64 data");
-    }
-    return `data:${image.mimeType};base64,${image.data}`;
-  });
+  // Padded base64 comes in groups of four characters.
+  if (!images.every(({ data }) => BASE64.test(data) && data.length % 4 === 0)) {
+    throw refuse("was given an image that is not base64 data");
+  }
+  if (model.litellmImageAssets) {
+    const assets = Object.fromEntries(
+      images.map(({ data, mimeType }, index) => {
+        const format = ASSET_FORMATS[mimeType];
+        if (!format) throw refuse(`accepts PNG and JPEG images, got ${mimeType}`);
+        return [`<image-${index + 1}>`, { type: "image", format, data_base64: data }];
+      }),
+    );
+    return { state: [...Object.keys(assets), state], assets };
+  }
+  return {
+    images: images.map(({ data, mimeType }) => {
+      if (!IMAGE_TYPES.has(mimeType)) throw refuse(`accepts PNG, JPEG and WebP images, got ${mimeType}`);
+      return `data:${mimeType};base64,${data}`;
+    }),
+  };
 }
 
 /** Classify through LiteLLM's `/v1/systemone`. Never rejects. */
@@ -188,7 +220,9 @@ export const classify: ProviderClassifier["classify"] = async (model, context, o
   try {
     const apiKey = options?.apiKey;
     if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
-    const images = context.images?.length ? imageDataUrls(model, context.images) : undefined;
+    const images = context.images?.length
+      ? imageParams(model as LiteLLMClassifierModel, context.images, context.state)
+      : undefined;
     // System One calls Pi's `bool` question `noul`; the fields are otherwise the same.
     const questions = Object.fromEntries(
       Object.entries(context.questions).map(([id, question]) => [
@@ -200,13 +234,13 @@ export const classify: ProviderClassifier["classify"] = async (model, context, o
       model: model.id,
       state: context.state,
       questions,
-      ...(images ? { images } : {}),
+      ...images,
     };
     const nextParams = await options?.onPayload?.(params, model);
     if (nextParams !== undefined) params = nextParams as Record<string, unknown>;
     const response = await (options?.fetch ?? fetch)(`${model.baseUrl}/systemone`, {
       method: "POST",
-      headers: requestHeaders(apiKey, model.headers, options?.headers),
+      headers: requestHeaders(apiKey, model.headers, options?.headers, images?.assets ? ASSET_HEADERS : undefined),
       body: JSON.stringify(params),
       signal: requestSignal(options),
     });
