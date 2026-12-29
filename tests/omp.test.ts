@@ -251,7 +251,7 @@ describe("omp requests", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (!url.endsWith("/model/info")) return new Response("{}", { status: 404 });
-      const data = [entry(url.startsWith("https://old.example") ? "gpt-4o" : "gpt-5.5")];
+      const data = [entry(new URL(url).hostname === "old.example" ? "gpt-4o" : "gpt-5.5")];
       return new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
     });
     const { oauth, stream } = await provider({ "team-a": { baseUrl: "https://old.example" } });
