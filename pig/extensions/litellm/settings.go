@@ -81,6 +81,8 @@ type providerDefinition struct {
 	OIDC any
 	// HasOIDC is set when the key is present, so a JSON null is rejected rather than read as absent.
 	HasOIDC bool
+	// CustomerClaim is the raw `customerClaim` setting: a JWT claim name, or several to try in order.
+	CustomerClaim any
 	// EnvPrefix is the LITELLM_PROVIDER_<TOKEN> prefix whose scoped variables back this definition.
 	EnvPrefix string
 	// EnableMCP is nil when nothing set it; MCP is skipped only for an explicit false.
@@ -989,6 +991,9 @@ type intermediateProvider struct {
 	AllowInsecureHTTP  *bool
 	UseGcloudTokenAuth *bool
 	EnableOAuth        *bool
+	OIDC               any
+	HasOIDC            bool
+	CustomerClaim      any
 	EnvPrefix          string
 	EnableMCP          *bool
 }
@@ -1070,6 +1075,7 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 		EnableOAuth:        true,
 		AllowInsecureHTTP:  defaultSettings["allowInsecureHttp"] == true,
 		OIDC:               defaultSettings["oidc"],
+		CustomerClaim:      defaultSettings["customerClaim"],
 		EnableMCP:          settingBool(defaultSettings["enableMcp"]),
 	}
 	_, primary.HasOIDC = defaultSettings["oidc"]
@@ -1095,6 +1101,10 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 		if normalized == nil {
 			continue
 		}
+		var enableOAuth *bool
+		if value, present := normalized["enableOAuth"]; present {
+			enableOAuth = new(parseBooleanSetting(value))
+		}
 		secondary.set(name, &intermediateProvider{
 			Name:               name,
 			DisplayName:        stringSetting(normalized["displayName"]),
@@ -1103,7 +1113,8 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 			Headers:            normalized["headers"],
 			AllowInsecureHTTP:  new(parseBooleanSetting(normalized["allowInsecureHttp"])),
 			UseGcloudTokenAuth: new(parseBooleanSetting(normalized["useGcloudTokenAuth"])),
-			EnableOAuth:        new(parseBooleanSetting(normalized["enableOAuth"])),
+			EnableOAuth:        enableOAuth,
+			CustomerClaim:      normalized["customerClaim"],
 			EnableMCP:          settingBool(normalized["enableMcp"]),
 		})
 	}
@@ -1191,6 +1202,8 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 		if existing == nil {
 			existing = &intermediateProvider{}
 		}
+		// Only the global settings files name an identity provider, never the environment.
+		oidc, hasOIDC := raw["oidc"]
 		secondary.set(name, &intermediateProvider{
 			Name:               name,
 			DisplayName:        firstNonEmpty(stringSetting(raw["displayName"]), existing.DisplayName),
@@ -1200,6 +1213,9 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 			AllowInsecureHTTP:  firstBool(settingBool(raw["allowInsecureHttp"]), existing.AllowInsecureHTTP),
 			UseGcloudTokenAuth: firstBool(settingBool(raw["useGcloudTokenAuth"]), existing.UseGcloudTokenAuth),
 			EnableOAuth:        firstBool(settingBool(raw["enableOAuth"]), existing.EnableOAuth),
+			OIDC:               oidc,
+			HasOIDC:            hasOIDC,
+			CustomerClaim:      firstAny(raw["customerClaim"], existing.CustomerClaim),
 			EnvPrefix:          matchingEnvPrefix,
 			EnableMCP:          firstBool(settingBool(raw["enableMcp"]), existing.EnableMCP),
 		})
@@ -1215,10 +1231,14 @@ func getProviderDefinitions(settings *litellmSettings) []providerDefinition {
 			APIKeyConfig:       entry.APIKeyConfig,
 			Headers:            entry.Headers,
 			UseGcloudTokenAuth: entry.UseGcloudTokenAuth != nil && *entry.UseGcloudTokenAuth,
-			EnableOAuth:        entry.EnableOAuth != nil && *entry.EnableOAuth,
-			AllowInsecureHTTP:  entry.AllowInsecureHTTP != nil && *entry.AllowInsecureHTTP,
-			EnvPrefix:          entry.EnvPrefix,
-			EnableMCP:          entry.EnableMCP,
+			// An alias with an identity provider is there to be signed in to, unless it says otherwise.
+			EnableOAuth:       *firstBool(entry.EnableOAuth, &entry.HasOIDC),
+			AllowInsecureHTTP: entry.AllowInsecureHTTP != nil && *entry.AllowInsecureHTTP,
+			OIDC:              entry.OIDC,
+			HasOIDC:           entry.HasOIDC,
+			CustomerClaim:     entry.CustomerClaim,
+			EnvPrefix:         entry.EnvPrefix,
+			EnableMCP:         entry.EnableMCP,
 		})
 	}
 	return definitions
@@ -1242,6 +1262,7 @@ func mergeEnvProvider(id string, envData *parsedProviderEnv, existing *intermedi
 		AllowInsecureHTTP:  firstBool(envData.AllowInsecureHTTP, existing.AllowInsecureHTTP),
 		UseGcloudTokenAuth: firstBool(envData.UseGcloudTokenAuth, existing.UseGcloudTokenAuth),
 		EnableOAuth:        firstBool(envData.EnableOAuth, existing.EnableOAuth),
+		CustomerClaim:      existing.CustomerClaim,
 		EnvPrefix:          firstNonEmpty(envData.EnvPrefix, existing.EnvPrefix),
 		EnableMCP:          firstBool(envData.EnableMCP, existing.EnableMCP),
 	}
@@ -1265,6 +1286,7 @@ type storedCredential struct {
 	Issuer       string            `json:"issuer,omitempty"`
 	ClientID     string            `json:"clientId,omitempty"`
 	Scope        string            `json:"scope,omitempty"`
+	Bearer       string            `json:"bearer,omitempty"`
 }
 
 // readStoredCredential reads one provider's entry from auth.json; nil when missing or unreadable.

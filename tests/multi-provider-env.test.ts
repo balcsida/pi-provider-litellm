@@ -565,7 +565,7 @@ describe("getProviderDefinitions with environment variables", () => {
     expect(teamUnderscoreCreds.apiKey).toBeUndefined();
   });
 
-  it("ensures secondary providers always have oidc: undefined even if configured in settings or JSON", () => {
+  it("reads an alias's oidc from the global settings files only, never from the environment", () => {
     process.env.LITELLM_PROVIDERS_JSON = JSON.stringify({
       "team-json": {
         baseUrl: "https://team-json.example.com",
@@ -583,6 +583,7 @@ describe("getProviderDefinitions with environment variables", () => {
           baseUrl: "https://team-disk.example.com",
           oidc: { clientId: "disk", issuer: "https://auth.example.com" },
         },
+        "team-off": { oidc: { clientId: "off", issuer: "https://auth.example.com" }, enableOAuth: false },
       },
     };
 
@@ -593,14 +594,34 @@ describe("getProviderDefinitions with environment variables", () => {
     const teamJson = defs.find((d) => d.name === "team-json");
     expect(teamJson).toBeDefined();
     expect(teamJson?.oidc).toBeUndefined();
+    expect(teamJson?.enableOAuth).toBe(false);
 
     const teamEnv = defs.find((d) => d.name === "team-env");
     expect(teamEnv).toBeDefined();
     expect(teamEnv?.oidc).toBeUndefined();
 
     const teamDisk = defs.find((d) => d.name === "team-disk");
-    expect(teamDisk).toBeDefined();
-    expect(teamDisk?.oidc).toBeUndefined();
+    expect(teamDisk?.oidc).toEqual({ clientId: "disk", issuer: "https://auth.example.com" });
+    // An identity provider implies the login; an explicit false still turns it off.
+    expect(teamDisk?.enableOAuth).toBe(true);
+    expect(defs.find((d) => d.name === "team-off")?.enableOAuth).toBe(false);
+  });
+
+  it("reads customerClaim for the default provider and aliases, settings over LITELLM_PROVIDERS_JSON", () => {
+    process.env.LITELLM_PROVIDERS_JSON = JSON.stringify({
+      "team-json": { customerClaim: "email" },
+      "team-both": { customerClaim: "email" },
+    });
+
+    const defs = getProviderDefinitions({
+      providers: { litellm: { customerClaim: "sub" }, "team-both": { customerClaim: ["upn", "email"] } },
+    });
+
+    expect(defs.map(({ name, customerClaim }) => [name, customerClaim])).toEqual([
+      ["litellm", "sub"],
+      ["team-json", "email"],
+      ["team-both", ["upn", "email"]],
+    ]);
   });
 
   it("does not spawn an alias provider from LITELLM_PROVIDER_LITELLM_* variables", () => {

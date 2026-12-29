@@ -139,7 +139,7 @@ Tokens are stored in Pi's local file, not an OS keychain. `/logout litellm` dele
 
 ##### Direct OIDC login
 
-For proxies running LiteLLM JWT auth (`enable_jwt_auth`) against your OpenID Connect identity provider (IdP), Pi can sign in with the IdP directly as a registered public client and present the IdP's `id_token` to the proxy as the bearer token. The proxy mints nothing and no virtual key is created; the IdP stays the session authority.
+For proxies running LiteLLM JWT auth (`enable_jwt_auth`) against your OpenID Connect identity provider (IdP), Pi can sign in with the IdP directly as a registered public client and present the IdP's `id_token` (or its [access token](#access-token-as-the-bearer)) to the proxy as the bearer token. The proxy mints nothing and no virtual key is created; the IdP stays the session authority.
 
 Prerequisites:
 
@@ -149,7 +149,7 @@ Prerequisites:
 
 To sign in without configuring anything, choose `Your identity provider (OIDC client ID)…` after confirming the proxy URL, then enter the issuer URL, the client ID, and the scopes (blank for `openid`). Pi checks them like the settings below and stores them with the credential, so the next login to the same proxy offers the same identity provider first. The login prompt does not ask for `redirectPorts`; an IdP that only accepts exact pre-registered redirect URIs needs the setting.
 
-To skip that prompt, configure the default `litellm` provider in the global `~/.pi/agent/settings.json`. Project settings are never read for this, so a cloned repository cannot point login at its own IdP.
+To skip that prompt, add `oidc` to a provider in the global `~/.pi/agent/settings.json`: the default `litellm` provider, or any [alias](#multiple-litellm-provider-aliases), each with its own IdP. An alias with `oidc` offers the login without `enableOAuth`. Project settings and environment variables, including `LITELLM_PROVIDERS_JSON`, are never read for this, so a cloned repository cannot point login at its own IdP.
 
 ```json
 { "litellm": { "providers": { "litellm": {
@@ -168,10 +168,17 @@ To skip that prompt, configure the default `litellm` provider in the global `~/.
 - `scope` (default `"openid"`): must include `openid`.
 - `redirectPorts` (optional): ports tried in order, for IdPs that only accept exact pre-registered redirect URIs. Without it the OS assigns a free port.
 - `deviceCode` (default `false`): sign in with a device code instead of the loopback redirect; see [Device code login](#device-code-login).
+- `bearer` (default `"id_token"`): set `"access_token"` to present the access token instead; see [Access token as the bearer](#access-token-as-the-bearer).
 
 With `oidc` set, `Sign in with LiteLLM SSO` confirms the proxy URL and then runs only this flow. Either way, Pi reads `<issuer>/.well-known/openid-configuration`, opens the IdP's authorization page, and exchanges the code for tokens. Login sends nothing to the proxy, and IdP requests never carry `LITELLM_HEADERS` or provider `headers`. An invalid `oidc` setting or entered value fails login with a message naming the field; it never falls back to the LiteLLM flows.
 
 The `id_token` is the bearer token. Pi checks its issuer, audience, authorized party (when present), subject, expiry, and nonce but not its signature; the proxy verifies the signature against the IdP's keys. Pi refreshes it with the refresh token, so the IdP must return a new `id_token` from the refresh grant. Some IdPs only issue a refresh token when the scope includes `offline_access`; without one, run `/login litellm` again when the `id_token` expires.
+
+###### Access token as the bearer
+
+Some proxies authorize on claims the IdP puts only in the access token, such as Keycloak roles. Set `"bearer": "access_token"` in the `oidc` setting to present that token instead of the `id_token`. The proxy's JWT auth must then accept the access token's issuer and audience, and its audience is often not the client ID.
+
+Pi still requires an `id_token` at login and runs the same checks on it, because it proves who signed in. A refresh may leave it out. Pi treats the access token itself as opaque: it must be a `Bearer` token, and it expires after the `expires_in` the IdP reports, or at its own `exp` claim without one. A changed `bearer` takes effect at the next `/login`.
 
 ###### Device code login
 
@@ -216,7 +223,7 @@ Use the prefix `LITELLM_PROVIDER_<NAME>_` where `<NAME>` is an uppercase identif
 ##### Bulk provider configuration
 
 - **`LITELLM_PROVIDERS`**: Canonical comma- or whitespace-separated list of provider IDs to register (e.g., `export LITELLM_PROVIDERS="team-a, team-b, corp-east"`).
-- **`LITELLM_PROVIDERS_JSON`**: Structured JSON string matching the `litellm.providers` schema in `settings.json` (e.g., `export LITELLM_PROVIDERS_JSON='{"team-a": {"baseUrl": "https://team-a.example.com", "apiKey": "sk-team-a"}}'`).
+- **`LITELLM_PROVIDERS_JSON`**: Structured JSON string matching the `litellm.providers` schema in `settings.json` (e.g., `export LITELLM_PROVIDERS_JSON='{"team-a": {"baseUrl": "https://team-a.example.com", "apiKey": "sk-team-a"}}'`). `oidc` is ignored here; it is read from the global settings files only.
 
 ##### Provider ID naming rules
 
@@ -305,10 +312,11 @@ Provider fields:
 | `headers` | `$LITELLM_HEADERS` for `litellm`; unset for aliases | JSON string env reference or inline object of request headers |
 | `displayName` | `LITELLM_DISPLAY_NAME` / `"LiteLLM"` for `litellm`; alias name for aliases | Label shown in Pi UI |
 | `enabled` | `true` | Set `false` to skip or disable an alias |
-| `oidc` | unset | `litellm` only, in global settings. Sign in directly with an OpenID Connect identity provider instead of the LiteLLM-hosted flows; see [Direct OIDC login](#direct-oidc-login) |
+| `oidc` | unset | Global settings only. Sign in directly with an OpenID Connect identity provider instead of the LiteLLM-hosted flows; see [Direct OIDC login](#direct-oidc-login) |
+| `customerClaim` | unset | JWT claim, or a list of claims to try in order, whose value is sent as `x-litellm-customer-id`; see [Customer attribution](#customer-attribution) |
 | `allowInsecureHttp` | `false` | Set `true` to permit plaintext HTTP for this provider, for example `http://host.docker.internal`. Credentials and request data will not be encrypted. Loopback HTTP works without this setting. |
 | `useGcloudTokenAuth` | `false` | Aliases only. Set `true` to use Google Application Default Credentials (ADC) as this alias's bearer token. `litellm` ignores this field and uses ADC only when `LITELLM_GCLOUD_TOKEN_AUTH` is enabled. |
-| `enableOAuth` | `false` | Aliases only. Set `true` to offer LiteLLM SSO browser login for this alias. `litellm` ignores this field and always offers it. |
+| `enableOAuth` | `false`, or `true` with `oidc` | Aliases only. Set `true` to offer LiteLLM SSO browser login for this alias. `litellm` ignores this field and always offers it. |
 
 #### Configuration & credential precedence
 
@@ -380,6 +388,16 @@ To refresh catalogs on demand, run `/litellm-refresh` for every configured LiteL
 Every request routed through a configured LiteLLM provider includes Pi's canonical session ID in the
 `x-litellm-session-id` header. This groups Chat Completions, Responses, and native Messages requests in LiteLLM without
 adding transport-specific fields to request bodies.
+
+### Customer attribution
+
+When the credential is a JWT, `customerClaim` sends one of its claims as `x-litellm-customer-id`, so LiteLLM tracks spend for that customer:
+
+```json
+{ "litellm": { "providers": { "litellm": { "customerClaim": ["email", "preferred_username"] } } } }
+```
+
+The first claim with a printable ASCII value is used, for chat, compaction, image and classifier requests. It is off by default because LiteLLM always honors this header: the customer's own budget then applies, and a proxy can refuse a customer it does not know. A credential without a usable claim, such as a virtual key, sends no header and is reported once. A `x-litellm-customer-id` in `headers` takes precedence. A client can send any value here, so to enforce attribution set `end_user_id_jwt_field` in the proxy's JWT auth instead.
 
 ## Budget status
 

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/Pi-in-Go/PiG/ai"
 	"github.com/balcsida/pi-provider-litellm/pig/extensions/litellm/internal/protocols"
@@ -136,6 +138,44 @@ func providerHeaders(headers map[string]string) ai.ProviderHeaders {
 	return out
 }
 
+const customerHeader = "x-litellm-customer-id"
+
+var warnedCustomerClaims sync.Map
+
+// withCustomerHeader names the signed-in user to LiteLLM's customer tracking, from the first `customerClaim` the
+// JWT credential carries. Off unless configured: a proxy can budget customers, or refuse one it does not know. A
+// configured header wins.
+func withCustomerHeader(definition providerDefinition, apiKey string, headers map[string]string) map[string]string {
+	if definition.CustomerClaim == nil {
+		return headers
+	}
+	for name := range headers {
+		if strings.EqualFold(name, customerHeader) {
+			return headers
+		}
+	}
+	names, isList := definition.CustomerClaim.([]any)
+	if !isList {
+		names = []any{definition.CustomerClaim}
+	}
+	claims := jwtClaims(apiKey)
+	for _, name := range names {
+		key, _ := name.(string)
+		value, _ := claims[key].(string)
+		// The same values as the TypeScript extension, where anything else would make fetch reject the request.
+		printable := !strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' })
+		if value = strings.TrimSpace(value); value != "" && printable {
+			out := map[string]string{customerHeader: value}
+			maps.Copy(out, headers)
+			return out
+		}
+	}
+	if _, warned := warnedCustomerClaims.LoadOrStore(definition.Name, true); !warned {
+		reportDiagnostic(fmt.Sprintf("LiteLLM (%s): the credential has no usable customerClaim value; %s is not sent.", definition.Name, customerHeader))
+	}
+	return headers
+}
+
 // resolveAPIKeyAuth resolves the API-key auth of a definition through the context environment. With
 // executeHelpers false no `!command` or ADC exchange runs. It returns nil when no key is configured.
 func resolveAPIKeyAuth(ctx context.Context, definition providerDefinition, env envLookup, credential *ai.Credential, executeHelpers bool) (*ai.AuthResult, error) {
@@ -238,7 +278,7 @@ func resolveAPIKeyAuth(ctx context.Context, definition providerDefinition, env e
 	result := &ai.AuthResult{
 		Auth: ai.ModelAuth{
 			APIKey:  apiKey,
-			Headers: providerHeaders(resolveHeadersFrom(definition, env)),
+			Headers: providerHeaders(withCustomerHeader(definition, apiKey, resolveHeadersFrom(definition, env))),
 			BaseURL: pinnedRoot,
 		},
 		Source: firstNonEmpty(source, map[bool]string{true: gcloudADCSource}[fromGcloud], apiKeyConfig, envAPIKey),
@@ -366,7 +406,7 @@ func createProviderAuth(
 			}
 			if root != "" {
 				return &ai.AuthResult{
-					Auth:   ai.ModelAuth{APIKey: credential.Key, Headers: providerHeaders(resolveHeaders(definition)), BaseURL: root},
+					Auth:   ai.ModelAuth{APIKey: credential.Key, Headers: providerHeaders(withCustomerHeader(definition, credential.Key, resolveHeaders(definition))), BaseURL: root},
 					Env:    map[string]string{envBaseURL: root},
 					Source: "OAuth",
 				}, nil
@@ -399,7 +439,7 @@ func createProviderAuth(
 				if credential.Access == "" {
 					return ai.ModelAuth{}, errors.New("LiteLLM SSO credential has no access token")
 				}
-				return ai.ModelAuth{APIKey: credential.Access, Headers: providerHeaders(resolveHeaders(definition))}, nil
+				return ai.ModelAuth{APIKey: credential.Access, Headers: providerHeaders(withCustomerHeader(definition, credential.Access, resolveHeaders(definition)))}, nil
 			},
 		}
 	}
