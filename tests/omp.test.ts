@@ -242,6 +242,32 @@ describe("omp requests", () => {
     expect(await calls[1]!.options.onPayload(responses)).toEqual(responses);
   });
 
+  it("keeps each proxy's policy apart, and a refreshed token on the policy its proxy has", async () => {
+    const entry = (backend: string) => ({
+      model_name: "gpt",
+      litellm_params: { model: `openai/${backend}`, custom_llm_provider: "openai" },
+      model_info: { mode: "chat", supported_openai_params: ["reasoning_effort"], supported_endpoints: [] },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (!url.endsWith("/model/info")) return new Response("{}", { status: 404 });
+      const data = [entry(url.startsWith("https://old.example") ? "gpt-4o" : "gpt-5.5")];
+      return new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } });
+    });
+    const { oauth, stream } = await provider({ "team-a": { baseUrl: "https://old.example" } });
+    const payload = { model: "gpt", reasoning_effort: "high", tools: [{}] };
+    const sendAs = async (access: string, baseUrl: string) => {
+      const apiKey = oauth.getApiKey({ access, refresh: "", expires: 1, baseUrl });
+      await stream({ ...row, api: "openai-completions" }, {}, { apiKey }).result();
+      return calls.at(-1)!.options.onPayload(payload);
+    };
+    expect(await sendAs("token-1", "https://old.example")).toMatchObject({ reasoning_effort: "high" });
+    // Only the new proxy's route is a GPT-5.5, which rejects an effort next to tools.
+    expect(await sendAs("token-2", "https://new.example")).not.toMatchObject({ reasoning_effort: "high" });
+    expect(await sendAs("token-3", "https://new.example")).not.toMatchObject({ reasoning_effort: "high" });
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/model/info"))).toHaveLength(2);
+  });
+
   it("asks for the policy again after a failed discovery, for Responses too", async () => {
     const entry = {
       model_name: "gem",

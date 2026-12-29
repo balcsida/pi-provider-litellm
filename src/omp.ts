@@ -200,8 +200,8 @@ export async function createOmpProvider(
 ): Promise<OmpProviderConfig> {
   // The proxy each signed-in token belongs to: omp hands a request the token alone.
   const loginRoots = new Map<string, unknown>();
-  // What omp's model rows cannot carry, by route name.
-  let discovered: Promise<Map<string, DiscoveredModel>> | undefined;
+  // What omp's model rows cannot carry, by proxy and route name. Not by token, which a refresh replaces every few minutes.
+  const discovered = new Map<string, Promise<Map<string, DiscoveredModel>>>();
 
   async function authFor(apiKey: string | undefined): Promise<{ apiKey: string; root: string }> {
     if (apiKey && apiKey !== CONFIGURED_KEY) {
@@ -225,21 +225,25 @@ export async function createOmpProvider(
       silent: !isVerboseDiscovery(),
       report,
     });
-    discovered = Promise.resolve(new Map(models.map((model) => [model.id, model])));
+    discovered.set(auth.root, Promise.resolve(new Map(models.map((model) => [model.id, model]))));
     return models;
   }
 
   /** omp serves its own cached rows for hours, so the first OpenAI request after a start may have to discover again. */
   async function discoveredModel(id: string, auth: { apiKey: string; root: string }) {
-    discovered ??= discover(auth).then(
-      (models) => new Map(models.map((model) => [model.id, model])),
-      () => {
-        // Without the policy this request may still work; the next one asks again.
-        discovered = undefined;
-        return new Map();
-      },
-    );
-    return (await discovered).get(id);
+    let models = discovered.get(auth.root);
+    if (!models) {
+      models = discover(auth).then(
+        (found) => new Map(found.map((model) => [model.id, model])),
+        () => {
+          // Without the policy this request may still work; the next one asks again.
+          discovered.delete(auth.root);
+          return new Map();
+        },
+      );
+      discovered.set(auth.root, models);
+    }
+    return (await models).get(id);
   }
 
   const stream: OmpStream = (model, context, options) => {
