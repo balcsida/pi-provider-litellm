@@ -3727,8 +3727,8 @@ describe("discoverModels via /model/info", () => {
   });
 
   it.each([
-    ["routing then base", "openai/gpt-4o", "openai/o3"],
-    ["base then routing", "openai/o3", "openai/gpt-4o"],
+    ["routing then base", "openai/gpt-4o", "openai/gpt-5.1"],
+    ["base then routing", "openai/gpt-5.1", "openai/gpt-4o"],
   ])("uses base_model catalog authority when configured models differ in %s order", (_case, routing, base) => {
     const result = resolveModelInfoCatalog({
       model_name: "conflicting-openai-models",
@@ -3790,11 +3790,11 @@ describe("discoverModels via /model/info", () => {
       {
         model_name: "one-conflicted-openai-deployment",
         litellm_params: { model: "openai/gpt-4o" },
-        model_info: { id: "one", mode: "chat", litellm_provider: "openai", base_model: "openai/o3" },
+        model_info: { id: "one", mode: "chat", litellm_provider: "openai", base_model: "openai/gpt-5.1" },
       },
       {
         model_name: "one-conflicted-openai-deployment",
-        litellm_params: { model: "openai/o3" },
+        litellm_params: { model: "openai/gpt-5.1" },
         model_info: { id: "one", mode: "chat", litellm_provider: "openai", base_model: "openai/gpt-4o" },
       },
     ];
@@ -3802,7 +3802,7 @@ describe("discoverModels via /model/info", () => {
       mockEndpoints({ "/model/info": () => jsonResponse(200, { data: [data] }) });
       const result = await discoverModels("https://litellm.example.com", "sk-test", {});
 
-      const catalog = getModel("openai", data.model_info.base_model.slice("openai/".length) as "o3" | "gpt-4o");
+      const catalog = getModel("openai", data.model_info.base_model.slice("openai/".length) as "gpt-5.1" | "gpt-4o");
       expect(result.models[0]).toMatchObject({
         name: "one-conflicted-openai-deployment",
         reasoning: catalog.reasoning,

@@ -34,9 +34,9 @@ const snapshot: ProbeSnapshot = {
     data: [
       {
         model_name: "route-gpt",
-        litellm_params: { model: "azure/gpt-5", allowed_openai_params: ["reasoning_effort"] },
+        litellm_params: { model: "azure/gpt-5.1", allowed_openai_params: ["reasoning_effort"] },
         model_info: {
-          base_model: "openai/gpt-5",
+          base_model: "openai/gpt-5.1",
           litellm_provider: "azure",
           supports_reasoning: true,
           supports_low_reasoning_effort: true,
@@ -309,7 +309,7 @@ describe("probeDiscovery", () => {
         catalog: {
           openai: {
             models: {
-              "gpt-5": { reasoning_options: { type: "effort", values: ["minimal"] } },
+              "gpt-5.1": { reasoning_options: { type: "effort", values: ["minimal"] } },
             },
           },
         },
@@ -581,7 +581,7 @@ describe("probeDiscovery", () => {
     expect(report.models[0]).toMatchObject({
       id: "route-gpt",
       deployments: 1,
-      identity: { provider: "openai", modelId: "gpt-5", family: "openai" },
+      identity: { provider: "openai", modelId: "gpt-5.1", family: "openai" },
       liteLLMFlags: { supports_low_reasoning_effort: true },
       api: "openai-completions",
       reasoning: true,

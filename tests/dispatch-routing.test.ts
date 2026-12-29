@@ -155,18 +155,18 @@ describe("dispatch routing through Pi's provider composer", () => {
     assertNoForeignCredential(wire);
   });
 
-  it("keeps the credential on the credential root when Pi's generic fallback bypasses the guard", async () => {
+  it("keeps the credential on the credential root for a protocol missing from the catalog", async () => {
     const entry = model("configured-responses", "openai-responses", `${FOREIGN_ROOT}/v1`);
     const { wire, models } = harness({ configuredModels: [entry], discoveredApis: ["openai-completions"] });
 
     await models.complete(entry, { messages: [] });
 
-    // Responses is absent from the catalog, so Pi 0.84 routes through its global Responses
-    // implementation instead of the provider-owned guard. auth.baseUrl still pins the host,
-    // so the credential reaches the LiteLLM proxy, never the model's stale baseUrl.
+    // Responses is absent from the catalog. Since 1.11 Pi routes by the APIs a provider implements, so the
+    // provider-owned guard serves it; before that Pi's global implementation did, with auth.baseUrl pinning the
+    // host. Either way the credential reaches the LiteLLM proxy, never the model's stale baseUrl.
     expect(wire).toEqual([
       {
-        url: `${CREDENTIAL_ROOT}/responses`,
+        url: `${CREDENTIAL_ROOT}/v1/responses`,
         authorization: `Bearer ${CANARY_CREDENTIAL}`,
         tenant: "canary-tenant",
       },
