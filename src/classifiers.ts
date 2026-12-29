@@ -184,6 +184,7 @@ function imageParams(
   if (!model.input.includes("image")) {
     throw refuse("takes text state only; images are not sent to /v1/systemone");
   }
+  if (images.length > MAX_IMAGES) throw refuse(`accepts at most ${MAX_IMAGES} images, got ${images.length}`);
   // Padded base64 comes in groups of four characters.
   if (!images.every(({ data }) => BASE64.test(data) && data.length % 4 === 0)) {
     throw refuse("was given an image that is not base64 data");
@@ -198,7 +199,6 @@ function imageParams(
     );
     return { state: [...Object.keys(assets), state], assets };
   }
-  if (images.length > MAX_IMAGES) throw refuse(`accepts at most ${MAX_IMAGES} images, got ${images.length}`);
   return {
     images: images.map(({ data, mimeType }) => {
       if (!IMAGE_TYPES.has(mimeType)) throw refuse(`accepts PNG, JPEG and WebP images, got ${mimeType}`);

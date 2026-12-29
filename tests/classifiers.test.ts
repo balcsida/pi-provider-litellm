@@ -464,12 +464,13 @@ describe("classify", () => {
   });
 
   it.each([
-    ["a WebP image", { ...png, mimeType: "image/webp" }, /PNG and JPEG images, got image\/webp/],
-    ["data that is not base64", { ...png, data: "not base64!" }, /not base64 data/],
-  ])("refuses %s for a TypeSafe route without calling the proxy", async (_label, image, message) => {
+    ["a WebP image", [{ ...png, mimeType: "image/webp" }], /PNG and JPEG images, got image\/webp/],
+    ["data that is not base64", [{ ...png, data: "not base64!" }], /not base64 data/],
+    ["more than 4 images", Array.from({ length: 5 }, () => png), /at most 4 images, got 5/],
+  ])("refuses %s for a TypeSafe route without calling the proxy", async (_label, images, message) => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const model = classifierModel({ input: ["text", "image"], litellmImageAssets: true });
-    const result = await classify(model, { ...context, images: [image] }, { apiKey: "k" });
+    const result = await classify(model, { ...context, images }, { apiKey: "k" });
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toMatch(message);
     expect(fetchSpy).not.toHaveBeenCalled();
