@@ -236,6 +236,10 @@ describe("omp requests", () => {
       reasoning_effort: "high",
     });
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/model/info"))).toHaveLength(1);
+    // A row omp cached as Responses keeps its shape although the route is served over Chat by now.
+    await stream({ ...row, api: "openai-responses" }, {}, { apiKey: CONFIGURED_KEY }).result();
+    const responses = { model: "gpt", reasoning: { effort: "high" }, tools: [{}] };
+    expect(await calls[1]!.options.onPayload(responses)).toEqual(responses);
   });
 
   it("asks for the policy again after a failed discovery, for Responses too", async () => {

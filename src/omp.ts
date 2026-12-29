@@ -265,7 +265,8 @@ export async function createOmpProvider(
             // The policy covers both OpenAI protocols and leaves native Messages alone.
             if (model.api === "anthropic-messages" || !isPlainObject(next)) return next;
             const known = (await discoveredModel(model.id, auth)) as LiteLLMModel | undefined;
-            const route = known ?? ({ id: model.id, api: model.api } as LiteLLMModel);
+            // This request's own protocol: a route can have changed it since omp cached the row.
+            const route = { ...known, id: model.id, api: model.api } as LiteLLMModel;
             return prepareLiteLLMRequestPayload(next, route, known?.litellmPolicy) ?? next;
           },
           onResponse: (response, ...rest) => {
