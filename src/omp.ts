@@ -229,11 +229,15 @@ export async function createOmpProvider(
     return models;
   }
 
-  /** omp serves its own cached rows for hours, so the first Chat request after a start may have to discover again. */
+  /** omp serves its own cached rows for hours, so the first OpenAI request after a start may have to discover again. */
   async function discoveredModel(id: string, auth: { apiKey: string; root: string }) {
     discovered ??= discover(auth).then(
       (models) => new Map(models.map((model) => [model.id, model])),
-      () => new Map(),
+      () => {
+        // Without the policy this request may still work; the next one asks again.
+        discovered = undefined;
+        return new Map();
+      },
     );
     return (await discovered).get(id);
   }
@@ -258,7 +262,8 @@ export async function createOmpProvider(
           headers,
           onPayload: async (payload, ...rest) => {
             const next = (await options.onPayload?.(payload, ...rest)) ?? payload;
-            if (model.api !== "openai-completions" || !isPlainObject(next)) return next;
+            // The policy covers both OpenAI protocols and leaves native Messages alone.
+            if (model.api === "anthropic-messages" || !isPlainObject(next)) return next;
             const known = (await discoveredModel(model.id, auth)) as LiteLLMModel | undefined;
             const route = known ?? ({ id: model.id, api: model.api } as LiteLLMModel);
             return prepareLiteLLMRequestPayload(next, route, known?.litellmPolicy) ?? next;

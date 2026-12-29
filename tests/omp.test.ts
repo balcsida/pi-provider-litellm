@@ -237,6 +237,32 @@ describe("omp requests", () => {
     });
     expect(fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/model/info"))).toHaveLength(1);
   });
+
+  it("asks for the policy again after a failed discovery, for Responses too", async () => {
+    const entry = {
+      model_name: "gem",
+      litellm_params: { model: "gemini/gemini-3-pro-preview", custom_llm_provider: "gemini" },
+      model_info: {
+        mode: "responses",
+        supported_endpoints: ["/v1/responses"],
+        supports_reasoning: true,
+        supported_openai_params: ["reasoning_effort"],
+      },
+    };
+    let down = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      !down && String(input).endsWith("/model/info")
+        ? new Response(JSON.stringify({ data: [entry] }), { headers: { "content-type": "application/json" } })
+        : new Response("{}", { status: down ? 503 : 404 }),
+    );
+    const { stream } = await provider({ "team-a": { baseUrl: "https://a.example", apiKey: "sk" } });
+    await stream({ ...row, id: "gem", api: "openai-responses" }, {}, { apiKey: CONFIGURED_KEY }).result();
+    const payload = { model: "gem", reasoning: { effort: "HIGH" } };
+    // While the proxy is down the request goes out as it is.
+    expect(await calls[0]!.options.onPayload(payload)).toEqual(payload);
+    down = false;
+    expect(await calls[0]!.options.onPayload(payload)).toEqual({ model: "gem", reasoning: { effort: "high" } });
+  });
 });
 
 describe("omp entry point", () => {
