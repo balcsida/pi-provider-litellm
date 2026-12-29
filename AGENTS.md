@@ -28,6 +28,22 @@
 - Behavior changes to the TypeScript extension need the same change in the Go port, and both test suites stay
   derived from the same Vitest cases and `tests/fixtures`.
 
+## omp
+
+- `src/omp.ts` is the entry point for omp (oh-my-pi), named by `omp.extensions` in `package.json`, which omp prefers over
+  `pi.extensions`. Pi never loads it. It reuses the settings, login, refresh and discovery code of `src/index.ts`.
+- omp resolves `@earendil-works/*` to its own packages, which lack some of Pi's exports, and one missing named import
+  keeps the whole extension from loading. In every module `src/omp.ts` reaches, import such symbols through a namespace
+  (`createProvider`, the protocol factories, the catalog functions) and leave them uncalled there.
+- Read the built-in catalog only through `src/pi-catalog.ts`: under omp it converts omp's catalog to Pi's shape, without
+  which Claude routes would lose native Messages.
+- All per-request work belongs in the provider's `stream`: it picks the host from the credential, never from a model row
+  (omp caches rows for hours), resolves a configured key each time (omp only ever sees `CONFIGURED_KEY`), and applies
+  the headers, `prepareLiteLLMRequestPayload` and the billed cost.
+- omp's packages are not a dependency, so its types are declared by hand and nothing checks them. Verify with a real omp:
+  `.github/workflows/omp.yml` runs all three protocols against `pig/tools/mockproxy`; raise its `OMP_VERSION` with
+  `OMP_FLOOR` in mind.
+
 ## Commands
 
 - Use `npm ci` when reinstalling dependencies from the lockfile.

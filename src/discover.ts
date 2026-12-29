@@ -1,6 +1,5 @@
 import { isIP } from "node:net";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { getModels, getProviders } from "@earendil-works/pi-ai/compat";
 import type { BuiltinProvider } from "@earendil-works/pi-ai/providers/all";
 import {
   LITELLM_DISCOVERY_VERSION,
@@ -33,6 +32,7 @@ import {
   wireBoolean,
   wireString,
 } from "./model-groups.js";
+import { getModels, getProviders } from "./pi-catalog.js";
 import { type ProxyVersion, type ProxyVersionFloor, probeProxyVersion, proxyVersionAtLeast } from "./proxy-version.js";
 import { loadPublicCatalog, type PublicCatalog, type PublicCatalogRecord } from "./public-catalog.js";
 import { intersectThinkingLevelMaps, THINKING_LEVEL_DEFINITIONS } from "./thinking-levels.js";

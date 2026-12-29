@@ -2,7 +2,7 @@
 
 LiteLLM proxy native Provider extension for [Pi](https://pi.dev). Pi 1.9.1+ is required; on older Pi, install `npm:pi-provider-litellm@4.10.0` (Pi 0.99.2 to 1.9.0) or `npm:pi-provider-litellm@3.4.0`.
 
-Discovers models from self-hosted LiteLLM proxies and registers them under Pi providers. The default provider is `litellm`; optional aliases can register additional LiteLLM providers with separate credentials. Supports `/login litellm`, LiteLLM MCP tools, LiteLLM Skills Gateway prompt injection, budget status, image generation and classifier routes, and Google ADC token auth. A [Go port](#pig) brings it to PiG, without image generation and classifier routes. Tries `/model/info` first (admin endpoint with rich metadata), falls back to `/v1/models` (OpenAI-compatible) on 401/403/404 or an empty list, then tries `/health` plus per-endpoint `/model/info` for older LiteLLM proxies.
+Discovers models from self-hosted LiteLLM proxies and registers them under Pi providers. The default provider is `litellm`; optional aliases can register additional LiteLLM providers with separate credentials. Supports `/login litellm`, LiteLLM MCP tools, LiteLLM Skills Gateway prompt injection, budget status, image generation and classifier routes, and Google ADC token auth. A [Go port](#pig) brings it to PiG, without image generation and classifier routes, and the package also runs in [omp](#omp) for chat models and logins. Tries `/model/info` first (admin endpoint with rich metadata), falls back to `/v1/models` (OpenAI-compatible) on 401/403/404 or an empty list, then tries `/health` plus per-endpoint `/model/info` for older LiteLLM proxies.
 
 <p align="center"><strong>Trusted* by engineers** at***</strong></p>
 
@@ -626,6 +626,40 @@ settings, environment variables and `auth.json` entries and needs PiG 0.9.5 or l
 to install it. A PiG native
 provider cannot yet surface image or classifier models, so the port does not publish image generation or decision
 routes.
+
+## omp
+
+The same package runs in [omp](https://github.com/can1357/oh-my-pi) (oh-my-pi) 19.8.11 or later:
+
+```bash
+omp plugin install pi-provider-litellm
+```
+
+omp has a LiteLLM provider of its own, which is enough for one proxy with an API key. This package replaces it under the
+same name, `litellm`, and adds [Enterprise SSO](#enterprise-sso-login) and [Direct OIDC login](#direct-oidc-login)
+(device code included), [aliases](#multiple-litellm-provider-aliases), key helpers and Google ADC,
+[customer attribution](#customer-attribution), and this package's model discovery, which sends each model over Chat
+Completions, Responses or native Messages.
+
+The environment variables are the same. The `litellm` settings block goes into omp's own `~/.omp/agent/config.yml`; omp
+moves an existing `settings.json` there itself on its first start. `models.json` is not read.
+
+```yaml
+litellm:
+  providers:
+    team-a:
+      baseUrl: https://litellm.example.com
+      oidc:
+        issuer: https://idp.example.com
+        clientId: example-client-id
+```
+
+Sign in with `/login <provider>`. omp's login has no menus, so choices are answered with a number. An API key entered
+there is stored together with its proxy URL. Every request goes to the proxy its credential belongs to and carries the
+`x-litellm-session-id` header, and usage cost comes from `x-litellm-response-cost` when the proxy sends it.
+
+Not available in omp: image generation and classifier routes, LiteLLM MCP tools and Skill Hub, the budget footer, and
+`/litellm-refresh`. omp caches a provider's models for two hours.
 
 ## Mocked LiteLLM smoke workflow
 

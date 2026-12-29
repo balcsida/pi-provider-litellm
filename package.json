@@ -31,6 +31,11 @@
     ],
     "image": "https://raw.githubusercontent.com/balcsida/pi-provider-litellm/refs/heads/main/assets/pi_litellm_gallery.svg"
   },
+  "omp": {
+    "extensions": [
+      "./src/omp.ts"
+    ]
+  },
   "scripts": {
     "clean": "rm -rf dist",
     "build": "tsgo -p tsconfig.build.json",

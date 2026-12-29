@@ -77,6 +77,8 @@ export const allowedSourceModules = [
   "protocols",
   "model-groups",
   "models-store",
+  "omp",
+  "pi-catalog",
   "provider",
   "proxy-version",
   "public-catalog",

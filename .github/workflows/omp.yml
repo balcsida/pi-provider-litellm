@@ -1,0 +1,62 @@
+name: omp
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MOCK_ADDR: 127.0.0.1:48417
+      LITELLM_BASE_URL: http://127.0.0.1:48417
+      LITELLM_API_KEY: test-key
+      # omp moves fast and its extension API is not a dependency here, so this is the check that the port still loads.
+      OMP_VERSION: 19.8.16
+      BUN_VERSION: 1.5.0
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install omp
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/omp/bin" && cd "$RUNNER_TEMP/omp"
+          npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund "bun@$BUN_VERSION" "@oh-my-pi/pi-coding-agent@$OMP_VERSION"
+          # bun's install script would link its binary; without scripts, take the one for this machine.
+          ln -s "$PWD/node_modules/@oven/bun-linux-x64/bin/bun" bin/bun
+          ln -s "$PWD/node_modules/@oh-my-pi/pi-coding-agent/dist/cli.js" bin/omp
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      - name: Start mock proxy
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          (cd pig/tools/mockproxy && go build -o "$RUNNER_TEMP/mockproxy" .)
+          "$RUNNER_TEMP/mockproxy" -addr "$MOCK_ADDR" -key "$LITELLM_API_KEY" > "$RUNNER_TEMP/mockproxy.log" 2>&1 &
+          curl --retry 30 --retry-delay 1 --retry-connrefused --connect-timeout 1 --max-time 3 -fsS \
+            "$LITELLM_BASE_URL/health/liveliness" >/dev/null
+
+      # The package directory, so the `omp` manifest entry is what gets loaded.
+      - name: omp smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for model in mock-chat mock-responses mock-claude; do
+            reply="$(omp --no-session --no-title -e "$GITHUB_WORKSPACE" --model "litellm/$model" -p "say hi")"
+            echo "$reply"
+            grep -q 'say hi' <<<"$reply"
+          done
+          for path in /v1/chat/completions /v1/responses /v1/messages; do
+            grep -q "POST $path" "$RUNNER_TEMP/mockproxy.log"
+          done

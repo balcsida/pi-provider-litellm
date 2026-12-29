@@ -1,5 +1,6 @@
 import type { ProviderStreams } from "@earendil-works/pi-ai";
-import { anthropicMessagesApi, openAICompletionsApi, openAIResponsesApi } from "@earendil-works/pi-ai/compat";
+// A namespace import: omp has no such factories, and never calls these, but it does load this module.
+import * as piAiCompat from "@earendil-works/pi-ai/compat";
 import { normalizeBaseUrl } from "./discover.js";
 import type { LiteLLMApi } from "./types.js";
 
@@ -10,15 +11,15 @@ type LiteLLMProtocol = {
 
 export const LITELLM_PROTOCOLS = {
   "anthropic-messages": {
-    createApi: anthropicMessagesApi,
+    createApi: () => piAiCompat.anthropicMessagesApi(),
     modelBaseUrl: (root) => root,
   },
   "openai-completions": {
-    createApi: openAICompletionsApi,
+    createApi: () => piAiCompat.openAICompletionsApi(),
     modelBaseUrl: (root) => `${root}/v1`,
   },
   "openai-responses": {
-    createApi: openAIResponsesApi,
+    createApi: () => piAiCompat.openAIResponsesApi(),
     modelBaseUrl: (root) => `${root}/v1`,
   },
 } satisfies Record<LiteLLMApi, LiteLLMProtocol>;

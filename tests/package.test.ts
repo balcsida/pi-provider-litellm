@@ -304,13 +304,18 @@ describe("pi package compatibility", () => {
       "@earendil-works/pi-coding-agent",
       "typebox",
     ]);
+    // omp's loader provides these to its own entry point, which Pi never loads.
+    const allowedForOmp = new Set(["@earendil-works/pi-ai/providers/register-builtins"]);
     for (const [file, , specifiers] of imports) {
       for (const specifier of specifiers) {
         // UNVERIFIABLE_SPECIFIER and FORBIDDEN_RESOLVER land here too: a computed `import()`
         // cannot be shown to resolve to something the loader provides, and a CommonJS or
         // dynamic-evaluation resolver bypasses the loader entirely. Both fail by default.
         expect(
-          specifier.startsWith("node:") || specifier.startsWith("./") || allowed.has(specifier),
+          specifier.startsWith("node:") ||
+            specifier.startsWith("./") ||
+            allowed.has(specifier) ||
+            (file === "omp.ts" && allowedForOmp.has(specifier)),
           `${file}: ${specifier}`,
         ).toBe(true);
       }
