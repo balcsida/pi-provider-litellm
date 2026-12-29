@@ -115,8 +115,10 @@
   reuses `DiscoveryResult.proxyVersion` and never probes. The version is proxy-supplied; keep only the parsed numbers
   and never print the raw header.
 - Image routes live in `src/images.ts`, outside the chat reducer: a `/model/info` group becomes a `litellm-images` image
-  model only when every deployment reports `mode: "image_generation"` (never from `/v1/models`, `/health`, or a
-  wildcard). Requests use the credential's root like chat, return base64 blocks only (backend image URLs are never
+  model only when every deployment reports the same image mode, `image_generation` or `image_edit` (never from
+  `/v1/models`, `/health`, or a wildcard). Image input needs every deployment to list `/v1/images/edits` in
+  `supported_endpoints` or be `image_edit`; a request with images then goes there as multipart, with `onPayload` seeing
+  the text fields only and `fetch` writing the content type. Requests use the credential's root like chat, return base64 blocks only (backend image URLs are never
   fetched), and prefer the `x-litellm-response-cost` header over the token-rate estimate. The PiG bridge cannot map
   `GenerateImages`, so the Go port withholds these groups (see `pig/PORTING.md`).
 - Decision routes live in `src/classifiers.ts`, outside the chat reducer too: a `/model/info` group becomes a
@@ -130,8 +132,10 @@
   decides per decisions adapter (`supports_images` in `litellm/llms/<provider>/decisions/transformation.py`), never per
   model, `/model/info` reports nothing about it, and a proxy with `drop_params` set drops an image it cannot pass on and
   still answers from the state alone. So list an adapter only when it takes images for every model (not `nace`, which
-  decides per model, `litellm_proxy`, which forwards to a proxy this one cannot see, `typesafe` or `openrouter`), and
-  keep the table in step with LiteLLM releases. `classifierImagesAwaitProxyVersion` makes such a group ask for the
+  decides per model, `litellm_proxy`, which forwards to a proxy this one cannot see, or `openrouter`), and
+  keep the table in step with LiteLLM releases. `typesafe` refuses an `images` list and takes named `assets` with the
+  `typesafe-danger-zone-images` header, without which `drop_params` drops them, so it has its own table
+  (`ASSET_ADAPTER_FLOORS`), its routes carry `litellmImageAssets`, and a group mixing the two forms stays text-only. `classifierImagesAwaitProxyVersion` makes such a group ask for the
   version when nothing has yet, and `reportUnreadClassifierVersion` names it when the version is unreadable. `classify`
   refuses, before any request, whatever LiteLLM could drop: an image for a text-only model, more than 4 images, a type
   other than PNG, JPEG or WebP (the tightest adapter limits, and Pi's own for System One data URLs), and data that is

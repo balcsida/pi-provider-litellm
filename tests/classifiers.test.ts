@@ -191,6 +191,7 @@ describe("decision route discovery", () => {
     ["lm_studio", "1.109.0"],
     ["gemini", "1.111.0"],
     ["vercel_ai_gateway", "1.111.0"],
+    ["typesafe", "1.108.0"],
   ])("publishes image input for a %s route from LiteLLM %s", (adapter, floor) => {
     const row = routedRow("d", `${adapter}/judge`);
     expect(inputAt(floor, row)).toEqual(["text", "image"]);
@@ -202,8 +203,19 @@ describe("decision route discovery", () => {
     expect(classifierImagesAwaitProxyVersion("d", [row])).toBe(true);
   });
 
-  // LiteLLM drops the images these cannot take, or decides per model, per header or on another proxy.
-  it.each(["litellm_proxy", "nace", "typesafe", "openrouter", "azure_ai"])(
+  it("marks only a pure TypeSafe route for assets, and keeps one mixed with an images adapter text-only", () => {
+    const typesafe = routedRow("d", "typesafe/jev-latest");
+    const openai = routedRow("d", "openai/judge");
+    const map = (...rows: ModelInfoEntry[]) => mapFromClassifierModelInfoGroup("d", rows, parseProxyVersion("1.111.0"));
+    expect(map(typesafe, typesafe)).toMatchObject({ input: ["text", "image"], litellmImageAssets: true });
+    expect(map(openai)).not.toHaveProperty("litellmImageAssets");
+    // No one request form suits both deployments, and either may answer.
+    expect(map(typesafe, openai)?.input).toEqual(["text"]);
+    expect(classifierImagesAwaitProxyVersion("d", [typesafe, openai])).toBe(false);
+  });
+
+  // LiteLLM drops the images these cannot take, or decides per model or on another proxy.
+  it.each(["litellm_proxy", "nace", "openrouter", "azure_ai"])(
     "keeps a %s route text-only at every release",
     (adapter) => {
       const row = routedRow("d", `${adapter}/judge`);
@@ -255,7 +267,7 @@ describe("decision route discovery", () => {
   });
 
   it("does not ask for the version when no decision route could take images", async () => {
-    const urls = mockProxy([decisionRow("decision-1"), routedRow("typesafe-judge", "typesafe/jev-latest")], "1.111.0");
+    const urls = mockProxy([decisionRow("decision-1"), routedRow("router-judge", "openrouter/judge")], "1.111.0");
     const result = await discoverModels("https://proxy.example", "secret", { silent: true });
     expect(urls.filter((url) => url.endsWith(VERSION_PROBE))).toEqual([]);
     expect(result.classifierModels?.map((model) => model.input)).toEqual([["text"], ["text"]]);
@@ -419,6 +431,48 @@ describe("classify", () => {
       state: { text: "ship it" },
       images: ["data:image/png;base64,iVBORw0KGgo=", "data:image/webp;base64,iVBORw0KGgo="],
     });
+  });
+
+  it("sends images to a TypeSafe route as named assets with the opt-in header", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { answers: wireAnswers }));
+    const result = await classify(
+      classifierModel({ input: ["text", "image"], litellmImageAssets: true }),
+      { ...context, images: [png, { ...png, mimeType: "image/jpeg" }] },
+      // The header is what makes LiteLLM pass the assets on, so a caller cannot switch it off.
+      { apiKey: "k", headers: { "TypeSafe-Danger-Zone-Images": "false" } },
+    );
+    expect(result.stopReason).toBe("stop");
+    const init = fetchSpy.mock.calls[0]![1];
+    expect(new Headers(init?.headers).get("typesafe-danger-zone-images")).toBe("true");
+    const body = JSON.parse(String(init?.body));
+    expect(body).toMatchObject({
+      state: ["<image-1>", "<image-2>", { text: "ship it" }],
+      assets: {
+        "<image-1>": { type: "image", format: "png", data_base64: png.data },
+        "<image-2>": { type: "image", format: "jpeg", data_base64: png.data },
+      },
+    });
+    expect(body).not.toHaveProperty("images");
+  });
+
+  it("sends a TypeSafe route no opt-in header without images", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(200, { answers: wireAnswers }));
+    await classify(classifierModel({ input: ["text", "image"], litellmImageAssets: true }), context, { apiKey: "k" });
+    const init = fetchSpy.mock.calls[0]![1];
+    expect(new Headers(init?.headers).has("typesafe-danger-zone-images")).toBe(false);
+    expect(JSON.parse(String(init?.body)).state).toEqual({ text: "ship it" });
+  });
+
+  it.each([
+    ["a WebP image", { ...png, mimeType: "image/webp" }, /PNG and JPEG images, got image\/webp/],
+    ["data that is not base64", { ...png, data: "not base64!" }, /not base64 data/],
+  ])("refuses %s for a TypeSafe route without calling the proxy", async (_label, image, message) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const model = classifierModel({ input: ["text", "image"], litellmImageAssets: true });
+    const result = await classify(model, { ...context, images: [image] }, { apiKey: "k" });
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toMatch(message);
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   // LiteLLM with `drop_params` would drop these and answer from the state alone.

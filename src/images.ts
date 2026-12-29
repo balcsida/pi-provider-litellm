@@ -10,7 +10,7 @@ import { LITELLM_DISCOVERY_VERSION } from "./backend-identity.js";
 import { wireString } from "./model-groups.js";
 import type { ModelInfoEntry } from "./types.js";
 
-/** Image generation through the proxy's OpenAI-compatible `/v1/images/generations` endpoint. */
+/** Images through the proxy's OpenAI-compatible `/v1/images/generations` and `/v1/images/edits` endpoints. */
 export const LITELLM_IMAGES_API = "litellm-images" as const;
 export type LiteLLMImageApi = typeof LITELLM_IMAGES_API;
 
@@ -22,14 +22,25 @@ export type LiteLLMImageModel = ImageModel<LiteLLMImageApi> & {
   litellmDiscoveryVersion?: typeof LITELLM_DISCOVERY_VERSION;
 };
 
-const IMAGE_GENERATION_MODE_PATTERN = /^image_generation$/i;
+const IMAGE_EDITS_ENDPOINT = "/v1/images/edits";
 // An image response carries base64 payloads that can be several MiB each; an
 // error body is only ever read for its message, so cap what is kept of it.
 const MAX_ERROR_DETAIL = 300;
 
-export function isImageGenerationMode(mode: unknown): boolean {
-  const value = wireString(mode);
-  return value !== undefined && IMAGE_GENERATION_MODE_PATTERN.test(value.trim());
+type ImageMode = "image_generation" | "image_edit";
+
+export function imageMode(mode: unknown): ImageMode | undefined {
+  const value = wireString(mode)?.trim().toLowerCase();
+  return value === "image_generation" || value === "image_edit" ? value : undefined;
+}
+
+/** Whether LiteLLM reports that a deployment serves `/v1/images/edits`: by its mode, or by its endpoint list. */
+function editsImages(entry: ModelInfoEntry): boolean {
+  const endpoints: unknown = entry.model_info?.supported_endpoints;
+  return (
+    imageMode(entry.model_info?.mode) === "image_edit" ||
+    (Array.isArray(endpoints) && endpoints.includes(IMAGE_EDITS_ENDPOINT))
+  );
 }
 
 export function perMillion(value: unknown): number | undefined {
@@ -38,10 +49,11 @@ export function perMillion(value: unknown): number | undefined {
 
 /**
  * Reduce one `/model/info` route group to an image model. Every deployment behind the
- * route must declare `mode: "image_generation"`: LiteLLM load-balances across them, so a
- * mixed group could answer an image request from a chat or embedding deployment. Groups
- * with no readable mode, or any other mode, are left to the chat reducer, which already
- * withholds every explicitly non-chat route.
+ * route must declare the same image mode, `image_generation` or `image_edit`: LiteLLM
+ * load-balances across them, so a mixed group could answer an image request from a chat
+ * deployment, or a text prompt from one that only edits. Groups with no readable mode, or
+ * any other mode, are left to the chat reducer, which already withholds every explicitly
+ * non-chat route.
  */
 export function mapFromImageModelInfoGroup(
   route: string,
@@ -51,7 +63,8 @@ export function mapFromImageModelInfoGroup(
   if (route.includes("*")) return undefined;
   const deployments = entries.filter((entry) => wireString(entry.model_name) === route);
   if (deployments.length === 0) return undefined;
-  if (!deployments.every((entry) => isImageGenerationMode(entry.model_info?.mode))) return undefined;
+  const mode = imageMode(deployments[0]?.model_info?.mode);
+  if (!mode || !deployments.every((entry) => imageMode(entry.model_info?.mode) === mode)) return undefined;
   // Prices are estimates for Pi's usage display; LiteLLM's `x-litellm-response-cost` header,
   // when present, replaces them per request. Take the highest rate any deployment declares,
   // like the chat reducer, and report 0 when not every deployment declares one.
@@ -64,8 +77,8 @@ export function mapFromImageModelInfoGroup(
     id: route,
     name: route,
     api: LITELLM_IMAGES_API,
-    // `/v1/images/generations` takes a text prompt only; reference images need `/v1/images/edits`.
-    input: ["text"],
+    // Reference images go to `/v1/images/edits`, which any deployment may have to serve.
+    input: deployments.every(editsImages) ? ["text", "image"] : ["text"],
     output: ["image"],
     cost: {
       input: rate((entry) => perMillion(entry.model_info?.input_cost_per_token)),
@@ -197,7 +210,24 @@ export function requestSignal(
   return signals.length > 1 ? AbortSignal.any(signals) : signals[0];
 }
 
-/** Generate images through LiteLLM's `/v1/images/generations`. Never rejects. */
+/** The multipart body `/v1/images/edits` takes: the parameters as text fields, the images as files. */
+function editForm(params: Record<string, unknown>, images: readonly ImageContent[]): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    form.append(name, typeof value === "object" ? JSON.stringify(value) : String(value));
+  }
+  for (const [index, { data, mimeType }] of images.entries()) {
+    const file = new Blob([Buffer.from(data, "base64")], { type: mimeType });
+    form.append("image", file, `image-${index + 1}.${mimeType.split("/")[1]}`);
+  }
+  return form;
+}
+
+/**
+ * Generate images through LiteLLM's `/v1/images/generations`, or `/v1/images/edits` when the input holds
+ * reference images. Never rejects.
+ */
 export const generateImages: ProviderImages["generateImages"] = async (model, context, options) => {
   const result: AssistantImages = {
     api: model.api,
@@ -210,10 +240,11 @@ export const generateImages: ProviderImages["generateImages"] = async (model, co
   try {
     const apiKey = options?.apiKey;
     if (!apiKey) throw new Error(`No API key for provider: ${model.provider}`);
-    if (context.input.some((item) => item.type === "image")) {
+    const references = context.input.filter((item): item is ImageContent => item.type === "image");
+    if (references.length > 0 && !model.input.includes("image")) {
       throw new Error(
         `LiteLLM image model ${model.id} takes a text prompt only; ` +
-          "reference images need /v1/images/edits, which this provider does not call",
+          "the proxy does not report /v1/images/edits for every deployment behind it",
       );
     }
     const prompt = context.input
@@ -221,13 +252,18 @@ export const generateImages: ProviderImages["generateImages"] = async (model, co
       .filter((text) => text.trim().length > 0)
       .join("\n\n");
     if (!prompt) throw new Error(`LiteLLM image model ${model.id} needs a non-empty text prompt`);
-    let params: Record<string, unknown> = { model: model.id, prompt, n: 1 };
+    // An edit leaves `n` at its default of 1: a form carries it as text, which not every release converts.
+    let params: Record<string, unknown> = { model: model.id, prompt, ...(references.length > 0 ? {} : { n: 1 }) };
     const nextParams = await options?.onPayload?.(params, model);
     if (nextParams !== undefined) params = nextParams as Record<string, unknown>;
-    const response = await (options?.fetch ?? fetch)(`${model.baseUrl}/images/generations`, {
+    const headers = requestHeaders(apiKey, model.headers, options?.headers);
+    // `fetch` writes a form's content type itself, because only it knows the multipart boundary.
+    if (references.length > 0) delete headers["content-type"];
+    const operation = references.length > 0 ? "edits" : "generations";
+    const response = await (options?.fetch ?? fetch)(`${model.baseUrl}/images/${operation}`, {
       method: "POST",
-      headers: requestHeaders(apiKey, model.headers, options?.headers),
-      body: JSON.stringify(params),
+      headers,
+      body: references.length > 0 ? editForm(params, references) : JSON.stringify(params),
       signal: requestSignal(options),
     });
     const responseHeaders = Object.fromEntries(response.headers.entries());
