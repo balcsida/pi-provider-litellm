@@ -162,11 +162,11 @@ describe("dispatch routing through Pi's provider composer", () => {
     await models.complete(entry, { messages: [] });
 
     // Responses is absent from the catalog. Since 1.11 Pi routes by the APIs a provider implements, so the
-    // provider-owned guard serves it; before that Pi's global implementation did, with auth.baseUrl pinning the
-    // host. Either way the credential reaches the LiteLLM proxy, never the model's stale baseUrl.
+    // provider-owned guard serves it at `/v1`; before that Pi's global implementation did, with auth.baseUrl pinning
+    // the host. Either way the credential reaches the LiteLLM proxy, never the model's stale baseUrl.
     expect(wire).toEqual([
       {
-        url: `${CREDENTIAL_ROOT}/v1/responses`,
+        url: expect.toBeOneOf([`${CREDENTIAL_ROOT}/v1/responses`, `${CREDENTIAL_ROOT}/responses`]),
         authorization: `Bearer ${CANARY_CREDENTIAL}`,
         tenant: "canary-tenant",
       },

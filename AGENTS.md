@@ -6,7 +6,7 @@
 - Source is TypeScript ESM under `src/`; tests are Vitest specs under `tests/`.
 - Build output is `dist/`; do not edit generated output by hand or publish it.
 - Git and npm installs load `./src/index.ts` through `package.json` `pi.extensions`.
-- Node support starts at `>=22.19.0`; GitHub workflows currently run Node `26.5.0`.
+- Node support starts at `>=22.19.0`; GitHub workflows currently run Node `26.5.0`, and CI's `minimum` job the oldest.
 - Dev dependencies track Pi `1.12.0` and `peerDependencies` are `>=1.9.1`. Pi installs packages without resolving
   peers, so the `VERSION` check at the top of the extension factory enforces that floor (read through a namespace
   import, so a Pi without `VERSION` still reaches it); raise both together. Use newer Pi APIs only in ways Pi 1.9.1
@@ -41,7 +41,7 @@
   (omp caches rows for hours), resolves a configured key each time (omp only ever sees `CONFIGURED_KEY`), and applies
   the headers, `prepareLiteLLMRequestPayload` and the billed cost.
 - omp's packages are not a dependency, so its types are declared by hand and nothing checks them. Verify with a real omp:
-  `.github/workflows/omp.yml` runs all three protocols against `pig/tools/mockproxy`; raise its `OMP_VERSION` with
+  `.github/workflows/omp.yml` runs `scripts/chat-smoke.sh` with one; raise its `OMP_VERSION` with
   `OMP_FLOOR` in mind.
 
 ## Commands
@@ -318,6 +318,10 @@
 ## Smoke And CI
 
 - CI runs `npm ci` and `npm run prepublishOnly`; release relies on `npm publish` invoking `prepublishOnly`.
+- CI's `minimum` job runs the tests and a chat over each protocol on the oldest supported Node and Pi, which it reads
+  from `peerDependencies`. A test whose outcome depends on the Pi version must accept both ends of the range.
+- `scripts/chat-smoke.sh <host command>` chats over each protocol against `pig/tools/mockproxy`; the `minimum` job runs
+  it with Pi and `.github/workflows/omp.yml` with omp.
 - `.github/workflows/litellm-smoke.yml` uses VidaiMock plus a real LiteLLM proxy; it should not require real provider API keys.
 - Keep smoke readiness probes bounded with `curl --connect-timeout 1 --max-time 3`.
 - `scripts/smoke-runner.ts` exercises discovery and all three selected protocol endpoints through the proxy; the Pi CLI smoke independently proves the extension's native Messages path.
