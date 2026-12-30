@@ -187,7 +187,7 @@ describe("runSsoLoginSmoke", () => {
     const requests: Array<{ url: string; body?: unknown; auth?: string }> = [];
 
     vi.doMock("@earendil-works/pi-coding-agent", () => ({
-      VERSION: "1.9.1",
+      VERSION: "1.4.0",
       defineTool: (tool: unknown) => tool,
       getAgentDir: () => agentDir,
       readStoredCredential: () => undefined,

@@ -36,5 +36,7 @@ jobs:
           pi="$(node -p 'require("./package.json").peerDependencies["@earendil-works/pi-coding-agent"].replace(">=", "")')"
           npm install --no-save --ignore-scripts "@earendil-works/pi-ai@$pi" "@earendil-works/pi-coding-agent@$pi"
           test "$(npx pi --version)" = "$pi"
+      # The tests mock Pi's API, so only its types show a call this Pi does not have.
+      - run: npm run build
       - run: npm test
       - run: scripts/chat-smoke.sh npx pi -e .

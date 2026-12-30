@@ -327,8 +327,8 @@ describe("pi package compatibility", () => {
       with: { type: "json" },
     });
 
-    expect(manifest.peerDependencies["@earendil-works/pi-ai"]).toBe(">=1.9.1");
-    expect(manifest.peerDependencies["@earendil-works/pi-coding-agent"]).toBe(">=1.9.1");
+    expect(manifest.peerDependencies["@earendil-works/pi-ai"]).toBe(">=1.4.0");
+    expect(manifest.peerDependencies["@earendil-works/pi-coding-agent"]).toBe(">=1.4.0");
     expect(manifest.peerDependenciesMeta).toEqual({
       "@earendil-works/pi-ai": { optional: true },
       "@earendil-works/pi-coding-agent": { optional: true },
@@ -338,7 +338,7 @@ describe("pi package compatibility", () => {
   it("documents native Provider model persistence and the extension-only package surface", async () => {
     const readme = await readFile(join(repoRoot, "README.md"), "utf8");
 
-    expect(readme).toContain("Pi 1.9.1+ is required");
+    expect(readme).toContain("Pi 1.4.0+ is required");
     expect(readme).not.toContain("smoke-tested with Pi 0.81.0");
     expect(readme).toMatch(/no\s+longer exposes that library import/);
     expect(readme).toContain("native Provider");
@@ -356,7 +356,7 @@ describe("pi package compatibility", () => {
     expect(readme).toContain("conflicts with a provider-qualified model ID instead receives ` (incomplete metadata)`");
     expect(readme).toContain("/litellm-refresh");
     expect(readme).toContain("### Model host enforcement");
-    expect(readme).toContain("native `Provider` contract has no separate protocol-capability declaration");
+    expect(readme).toContain("since 1.11 also when the provider implements that `api`");
     expect(readme).toContain("resolved auth carries `baseUrl` set to the credential's proxy root");
     expect(readme).toContain(
       "Responses transport has a different compatibility type and uses native `prompt_cache_key`",

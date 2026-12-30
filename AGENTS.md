@@ -7,10 +7,11 @@
 - Build output is `dist/`; do not edit generated output by hand or publish it.
 - Git and npm installs load `./src/index.ts` through `package.json` `pi.extensions`.
 - Node support starts at `>=22.19.0`; GitHub workflows currently run Node `26.5.0`, and CI's `minimum` job the oldest.
-- Dev dependencies track Pi `1.12.0` and `peerDependencies` are `>=1.9.1`. Pi installs packages without resolving
-  peers, so the `VERSION` check at the top of the extension factory enforces that floor (read through a namespace
-  import, so a Pi without `VERSION` still reaches it); raise both together. Use newer Pi APIs only in ways Pi 1.9.1
-  ignores or feature-detects, and do not import runtime symbols its `pi-ai` or `pi-coding-agent` lacks.
+- Dev dependencies track Pi `1.12.0` and `peerDependencies` are `>=1.4.0`, the first Pi with image input for
+  classifiers. Pi installs packages without resolving peers, so the `VERSION` check at the top of the extension factory
+  enforces that floor (read through a namespace import, so a Pi without `VERSION` still reaches it); change both
+  together. Use newer Pi APIs only in ways Pi 1.4.0 ignores or feature-detects, and do not import runtime symbols its
+  `pi-ai` or `pi-coding-agent` lacks.
 - Pi 0.99 persists models of every type in `models-store.json`; `refreshModels` narrows stored models to chat models
   before reading chat-only fields.
 
@@ -318,8 +319,9 @@
 ## Smoke And CI
 
 - CI runs `npm ci` and `npm run prepublishOnly`; release relies on `npm publish` invoking `prepublishOnly`.
-- CI's `minimum` job runs the tests and a chat over each protocol on the oldest supported Node and Pi, which it reads
-  from `peerDependencies`. A test whose outcome depends on the Pi version must accept both ends of the range.
+- CI's `minimum` job runs the build, the tests and a chat over each protocol on the oldest supported Node and Pi, which
+  it reads from `peerDependencies`. The build is what catches a newer Pi API: the tests mock Pi's. A test whose outcome
+  depends on the Pi version must accept both ends of the range.
 - `scripts/chat-smoke.sh <host command>` chats over each protocol against `pig/tools/mockproxy`; the `minimum` job runs
   it with Pi and `.github/workflows/omp.yml` with omp.
 - `.github/workflows/litellm-smoke.yml` uses VidaiMock plus a real LiteLLM proxy; it should not require real provider API keys.

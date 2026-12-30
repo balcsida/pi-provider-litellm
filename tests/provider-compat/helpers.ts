@@ -159,7 +159,7 @@ export async function createCompatibilityHarness(
 }> {
   agentDir = await mkdtemp(join(tmpdir(), "pi-provider-litellm-compat-"));
   vi.doMock("@earendil-works/pi-coding-agent", () => ({
-    VERSION: "1.9.1",
+    VERSION: "1.4.0",
     defineTool: (tool: unknown) => tool,
     getAgentDir: () => agentDir,
   }));
