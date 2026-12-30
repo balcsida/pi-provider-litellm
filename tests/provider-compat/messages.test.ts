@@ -6,6 +6,7 @@ import {
   type ThinkingLevel,
 } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
+import { parseProxyVersion, proxyVersionAtLeast } from "../../src/proxy-version.js";
 import { anthropicSseChunk, anthropicTextResponse, claudeRoute, createCompatibilityHarness, user } from "./helpers.js";
 
 vi.mock("@earendil-works/pi-ai/compat", async (importOriginal) => {
@@ -323,9 +324,12 @@ describe("Anthropic Messages wire compatibility", () => {
     expect(serializedTools[0]).not.toHaveProperty("strict");
     // Without strict, pi-ai's ordinary tool serialization forwards type/properties/required and,
     // since pi-ai 1.6.0, the root additionalProperties.
-    expect({ additionalProperties: false, ...(serializedTools[0]?.input_schema as object) }).toEqual({
+    const piAiManifest = new URL("../../node_modules/@earendil-works/pi-ai/package.json", import.meta.url);
+    const { version } = JSON.parse(await readFile(piAiManifest, "utf8")) as { version: string };
+    const forwardsRoot = proxyVersionAtLeast(parseProxyVersion(version), [1, 6, 0]);
+    expect(serializedTools[0]?.input_schema).toEqual({
       type: "object",
-      additionalProperties: false,
+      ...(forwardsRoot && { additionalProperties: false }),
       properties: { key: { type: "string" } },
       required: ["key"],
     });
