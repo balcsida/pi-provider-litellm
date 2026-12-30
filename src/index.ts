@@ -2647,9 +2647,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // Pi installs packages without resolving peerDependencies, so only this check keeps an older Pi from
   // loading the extension. It runs before anything registers; Pi reports the error and starts without it.
   // Pi's version parses like the proxy's: a pre-release orders before the release it names.
-  if (!proxyVersionAtLeast(parseProxyVersion(piCodingAgent.VERSION), [1, 9, 1])) {
+  if (!proxyVersionAtLeast(parseProxyVersion(piCodingAgent.VERSION), [1, 4, 0])) {
     throw new Error(
-      `pi-provider-litellm needs Pi 1.9.1 or newer; this is Pi ${piCodingAgent.VERSION}. ` +
+      `pi-provider-litellm needs Pi 1.4.0 or newer; this is Pi ${piCodingAgent.VERSION}. ` +
         "Update Pi, or install the last release for older Pi: pi install npm:pi-provider-litellm@4.10.0",
     );
   }

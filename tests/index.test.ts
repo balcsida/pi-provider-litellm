@@ -214,20 +214,20 @@ describe("extension startup", () => {
     expect(pi.commands.has("litellm-refresh")).toBe(true);
   });
 
-  it.each(["1.9.0", "1.9.1-rc.1"])("refuses to load on Pi %s, before registering anything", async (piVersion) => {
+  it.each(["1.3.0", "1.4.0-rc.1"])("refuses to load on Pi %s, before registering anything", async (piVersion) => {
     const pi = createPi();
 
     await expect((await loadExtension(await makeAgentDir(), { piVersion }))(pi)).rejects.toThrow(
-      `pi-provider-litellm needs Pi 1.9.1 or newer; this is Pi ${piVersion}`,
+      `pi-provider-litellm needs Pi 1.4.0 or newer; this is Pi ${piVersion}`,
     );
     expect(pi.providers).toEqual([]);
     expect(pi.handlers.size).toBe(0);
   });
 
-  it("loads on Pi 1.9.1", async () => {
+  it("loads on Pi 1.4.0", async () => {
     const pi = createPi();
 
-    await (await loadExtension(await makeAgentDir(), { piVersion: "1.9.1" }))(pi);
+    await (await loadExtension(await makeAgentDir(), { piVersion: "1.4.0" }))(pi);
 
     expect(pi.providers.map((provider) => provider.id)).toEqual(["litellm"]);
   });
