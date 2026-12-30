@@ -19,3 +19,22 @@ jobs:
           cache: 'npm'
       - run: npm ci --ignore-scripts
       - run: npm run prepublishOnly
+
+  # `check` runs on the newest Pi, which the dev dependencies track. This is the oldest Node and Pi package.json
+  # supports; raise the Node version together with `engines`.
+  minimum:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.19.0'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts
+      - name: Install the minimum Pi
+        run: |
+          pi="$(node -p 'require("./package.json").peerDependencies["@earendil-works/pi-coding-agent"].replace(">=", "")')"
+          npm install --no-save --ignore-scripts "@earendil-works/pi-ai@$pi" "@earendil-works/pi-coding-agent@$pi"
+          test "$(npx pi --version)" = "$pi"
+      - run: npm test
+      - run: scripts/chat-smoke.sh npx pi -e .
