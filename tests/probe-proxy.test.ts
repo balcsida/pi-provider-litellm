@@ -489,7 +489,7 @@ describe("probeDiscovery", () => {
     const signals: Array<AbortSignal | null | undefined> = [];
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       if (String(input).endsWith("/model/info")) signals.push(init?.signal);
-      return new Response(JSON.stringify({}), { status: 200 });
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
     });
 
     await probeDiscovery({ baseUrl: "https://proxy.example/v1", apiKey: "secret", src: dir });

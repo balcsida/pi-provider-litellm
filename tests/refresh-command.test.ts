@@ -186,7 +186,10 @@ describe("/litellm-refresh (issue #155)", () => {
     const { pi, runtime } = await startup(agentDir);
     expect(ids(runtime, "litellm")).toEqual(["proxy-gpt-4o"]);
     vi.restoreAllMocks();
-    mockProxies({ "https://proxy.example.com/model/info": () => jsonResponse(500, {}) });
+    mockProxies({
+      "https://proxy.example.com/model/info": () => jsonResponse(500, {}),
+      "https://proxy.example.com/v1/model/info": () => jsonResponse(500, {}),
+    });
 
     const notices = await refreshCommand(pi, runtime);
 

@@ -2,7 +2,7 @@
 
 LiteLLM proxy native Provider extension for [Pi](https://pi.dev). Pi 1.9.1+ is required; on older Pi, install `npm:pi-provider-litellm@4.10.0` (Pi 0.99.2 to 1.9.0) or `npm:pi-provider-litellm@3.4.0`.
 
-Discovers models from self-hosted LiteLLM proxies and registers them under Pi providers. The default provider is `litellm`; optional aliases can register additional LiteLLM providers with separate credentials. Supports `/login litellm`, LiteLLM MCP tools, LiteLLM Skills Gateway prompt injection, budget status, image generation and classifier routes, and Google ADC token auth. A [Go port](#pig) brings it to PiG, without image generation and classifier routes, and the package also runs in [omp](#omp) for chat models and logins. Tries `/model/info` first (admin endpoint with rich metadata), falls back to `/v1/models` (OpenAI-compatible) on 401/403/404 or an empty list, then tries `/health` plus per-endpoint `/model/info` for older LiteLLM proxies.
+Discovers models from self-hosted LiteLLM proxies and registers them under Pi providers. The default provider is `litellm`; optional aliases can register additional LiteLLM providers with separate credentials. Supports `/login litellm`, LiteLLM MCP tools, LiteLLM Skills Gateway prompt injection, budget status, image generation and classifier routes, and Google ADC token auth. A [Go port](#pig) brings it to PiG, without image generation and classifier routes, and the package also runs in [omp](#omp) for chat models and logins. Tries `/model/info` first (admin endpoint with rich metadata), then the same list at `/v1/model/info` for a [reverse proxy that forwards only `/v1/`](#behind-a-reverse-proxy), falls back to `/v1/models` (OpenAI-compatible) on 401/403/404 or an empty list, then tries `/health` plus per-endpoint `/model/info` for older LiteLLM proxies.
 
 <p align="center"><strong>Trusted* by engineers** at***</strong></p>
 
@@ -708,6 +708,19 @@ Startup reuses that stored catalog instead of discovering again while the provid
 
 Pi documents `PI_OFFLINE` and `--offline` as disabling automatic network activity, including model catalog refreshes. Pi 0.87.1 adopted that wording to resolve [earendil-works/pi#8684](https://github.com/earendil-works/pi/issues/8684), without changing the behavior. Pi still checks only whether the variable is set, so `PI_OFFLINE=0` and an empty value also disable model refreshes. With `LITELLM_VERBOSE_DISCOVERY=1`, disabled startup discovery reports its reason, for example `startup discovery skipped (PI_OFFLINE)`. To discover models while keeping `PI_OFFLINE`, run `/litellm-refresh`. To allow all discovery for one invocation, use `env -u PI_OFFLINE pi` and do not pass `--offline`. If you only want to disable Pi's version check, use `PI_SKIP_VERSION_CHECK=1` instead; it does not apply offline mode's other network restrictions. See [#155](https://github.com/balcsida/pi-provider-litellm/issues/155).
 
+### Behind a reverse proxy
+
+A reverse proxy that forwards only `/v1/` to LiteLLM is enough for chat, image generation, classification and model
+discovery, which reads the model details from `/v1/model/info` when `/model/info` does not reach LiteLLM.
+
+LiteLLM serves the rest outside `/v1/`, whatever the base URL ends with: MCP tools (`/mcp`), routing groups
+(`/model_group/info`), budget status (`/key/info`, `/user/info`, `/v2/user/info`, `/team/info` and
+`/organization/list`), the Skill Hub (`/claude-code/`) and the `LiteLLM SSO` login. Forward those paths too if you use
+them; the login needs several, so forwarding the whole proxy is simplest. [Direct OIDC login](#direct-oidc-login)
+contacts only your identity provider and works either way.
+
+Without `/mcp`, Pi warns about the unreachable MCP server at every start; set `LITELLM_ENABLE_MCP=0` to stop it.
+
 ### Model host enforcement
 
 Models this provider dispatches are sent to the root resolved from the active credential. The extension hides a model from `/model` when its stored root, including any path prefix, does not match that credential, and its dispatch-time guard rejects stale, malformed, placeholder, and unsupported models before a request. For accepted models, the request URL is re-derived from the credential's proxy root instead of trusting a configured model URL. Explicit `allowInsecureHttp` settings continue to apply to this validation. Path prefixes are part of the root and remain case-sensitive.
@@ -804,7 +817,8 @@ The development probe runs against minimized snapshots with `npm run probe:proxy
 | No models, or no new routes, while `PI_OFFLINE` is set | Pi skips every model network refresh, including the one `/model` starts. Run `/litellm-refresh`, or unset `PI_OFFLINE` (`PI_OFFLINE=0` is not enough) |
 | `No models available` at startup, gone after a restart | A Pi startup race, not discovery — see [`No models available` at startup](#no-models-available-at-startup) |
 | `/litellm-refresh` reports `refreshed 0 models` | Proxy returned an empty list — check pi's startup log and verify `/model/info`, `/v1/models`, or `/health` responds |
-| `/model/info` returning 401/403/404 or an empty list | Expected behavior with virtual keys — extension falls back to `/v1/models` |
+| `/model/info` returning 401/403/404 or an empty list | Expected behavior with virtual keys — extension falls back to `/v1/models`, after also trying `/v1/model/info` when `/model/info` is refused |
+| `MCP servers need attention: litellm: failed` at every start, behind a reverse proxy | `/mcp` is not forwarded to LiteLLM — see [Behind a reverse proxy](#behind-a-reverse-proxy) |
 | A LiteLLM routing group does not appear | The group is not in `/model/info`, and `/model_group/info` was denied (401/403/404) or unreachable for this key, so it could not be added; or `/v1/models` does not list the name for this key or could not be read, and a group is added only when the key can list it. `/v1/models` still lists the name when `/model/info` itself falls back, but the merged group metadata is only read from `/model_group/info` |
 | Discovery times out | Increase `LITELLM_DISCOVERY_TIMEOUT_MS` or set `LITELLM_OFFLINE=1` to fall back on cached models. Offline mode does not recover a root mismatch, including a different path prefix — see [Model host enforcement](#model-host-enforcement) |
 | A provider shows no models | The base URL is missing, invalid, still the placeholder, or its full root, including any path prefix, differs from the root in the cached catalog. Check stderr and see [Model host enforcement](#model-host-enforcement) |

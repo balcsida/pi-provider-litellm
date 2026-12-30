@@ -1,13 +1,14 @@
 package discover
 
 // Ports the "discoverModels via /health", "discoverModels wildcard expansion via /v1/models",
-// "discoverModels proxy version gate", "discoverModels response-mode models", "discoverModels fallback to
-// /v1/models", "discoverModels fallback to /health", "native Messages discovery" and "Moonshot transport
-// suppression" describe blocks of tests/discover.test.ts.
+// "discoverModels proxy version gate", "discoverModels response-mode models", "discoverModels behind a reverse
+// proxy that forwards only /v1/", "discoverModels fallback to /v1/models", "discoverModels fallback to /health",
+// "native Messages discovery" and "Moonshot transport suppression" describe blocks of tests/discover.test.ts.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -808,7 +809,7 @@ func TestFallbacks_WildcardCombinesOverlappingMetadataConservativelyRegardlessOf
 		})
 
 		fbEqual(t, result.Models, `[{"id":"team/claude-sonnet-4-6","name":"Claude Sonnet 4.6","api":"openai-completions",`+
-			`"litellmDiscoveryVersion":18,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
+			`"litellmDiscoveryVersion":19,"reasoning":false,"input":["text"],"contextWindow":40000,"maxTokens":4000,`+
 			`"cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75},`+
 			`"compat":{"supportsStore":false,"cacheControlFormat":"anthropic"}}]`)
 	}
@@ -1823,6 +1824,148 @@ func TestFallbacks_ResponseModeUsesCatalogProtocolForHealthEntriesWithoutDeploym
 	}
 }
 
+// ---- discoverModels behind a reverse proxy that forwards only /v1/ ----
+
+func fbBody(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }
+}
+
+func TestFallbacks_V1OnlyReadsV1ModelInfoWhateverTheReverseProxyAnswers(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other http.HandlerFunc
+	}{
+		{"a 404", fbStatus(404)},
+		{"a 403", fbStatus(403)},
+		{"a 401", fbStatus(401)},
+		{"a 503, as HAProxy does", fbStatus(503)},
+		{"its own web page", fbBody("<!doctype html><title>Home</title>")},
+		{"an empty 200, as Caddy does", fbBody("")},
+		{"JSON of its own", fbOK(`{"status":"ok"}`)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+				"/model/info": c.other,
+				"/v1/model/info": fbData(`{"model_name":"gpt","litellm_params":{"model":"openai/gpt-4o",` +
+					`"custom_llm_provider":"openai"},"model_info":{"mode":"chat","max_input_tokens":64000}}`),
+			})
+
+			fbExpectStrings(t, proxy.Requests()[:2], "/model/info", "/v1/model/info")
+			fbMatch(t, result, `{"source":"model_info","models":[{"id":"gpt","contextWindow":64000}]}`)
+		})
+	}
+}
+
+// A key or a gateway limited to named routes may have only `/model/info`, so it stays the first and, once
+// LiteLLM answers it, the only one.
+func TestFallbacks_V1OnlyDoesNotAskV1ModelInfoOnceModelInfoAnswers(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		info http.HandlerFunc
+		want types.DiscoverySource
+	}{
+		{"rows", fbData(`{"model_name":"gpt","model_info":{"mode":"chat"}}`), types.SourceModelInfo},
+		{"an empty list", fbData(), types.SourceModelsList},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			result, proxy, _ := fbDiscoverProxy(t, map[string]http.HandlerFunc{
+				"/model/info": c.info,
+				"/v1/models":  fbListed("gpt"),
+			})
+
+			if slices.Contains(proxy.Requests(), "/v1/model/info") {
+				t.Errorf("requests = %v", proxy.Requests())
+			}
+			if result.Source != c.want {
+				t.Errorf("source = %s, want %s", result.Source, c.want)
+			}
+		})
+	}
+}
+
+func TestFallbacks_V1OnlyFallsBackToV1ModelsWhenLiteLLMRefusesTheKey(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		other http.HandlerFunc
+	}{
+		{"a web page", fbBody("<!doctype html><title>Home</title>")},
+		{"a 503", fbStatus(503)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			result, _ := fbDiscover(t, map[string]http.HandlerFunc{
+				"/model/info":    c.other,
+				"/v1/model/info": fbStatus(403),
+				"/v1/models":     fbListed("gpt"),
+			})
+
+			if result.Source != types.SourceModelsList {
+				t.Errorf("source = %s", result.Source)
+			}
+		})
+	}
+}
+
+func TestFallbacks_V1OnlyReportsTheRefusedKeyNotTheWebPageHealthGets(t *testing.T) {
+	website := fbBody("<!doctype html><title>Home</title>")
+	base := mockEndpoints(t, map[string]http.HandlerFunc{
+		"/model/info":    website,
+		"/v1/model/info": fbStatus(401),
+		"/v1/models":     fbStatus(401),
+		"/health":        website,
+	})
+	options, _ := testOptions(t)
+
+	_, err := DiscoverModels(context.Background(), base, "sk-test", options)
+
+	if err == nil || err.Error() != "/v1/models returned 401" {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// `/v1/models` carries no metadata, and PiG would store its bare models over good ones for a passing failure.
+func TestFallbacks_V1OnlyReportsTheServerError(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		first, second int
+		want          string
+	}{
+		{"/v1/model/info fails", 404, 503, "/v1/model/info returned 503"},
+		{"/model/info fails and nothing serves /v1/model/info", 503, 404, "/model/info returned 503"},
+		{"both fail", 500, 503, "/model/info returned 500"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			proxy := newMockProxy(t, map[string]http.HandlerFunc{
+				"/model/info":    fbStatus(c.first),
+				"/v1/model/info": fbStatus(c.second),
+				"/v1/models":     fbListed("gpt"),
+			})
+			options, _ := testOptions(t)
+
+			_, err := DiscoverModels(context.Background(), proxy.URL, "sk-test", options)
+
+			if err == nil || err.Error() != c.want {
+				t.Errorf("err = %v, want %s", err, c.want)
+			}
+			fbExpectStrings(t, proxy.Requests(), "/model/info", "/v1/model/info")
+		})
+	}
+}
+
+func TestFallbacks_V1OnlyDoesNotAskAgainWhenTheProxyCannotBeReached(t *testing.T) {
+	options, _ := testOptions(t)
+	requests := 0
+	options.HTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("connection refused")
+	})}
+
+	_, err := DiscoverModels(context.Background(), "https://litellm.example.com", "sk-test", options)
+
+	if err == nil || !strings.Contains(err.Error(), "connection refused") || requests != 1 {
+		t.Errorf("err = %v after %d request(s)", err, requests)
+	}
+}
+
 // ---- discoverModels fallback to /v1/models ----
 
 func TestFallbacks_ModelsListKeepsUnqualifiedFallbackIDsBoundedInsteadOfScanningEveryProviderCatalog(t *testing.T) {
@@ -2118,12 +2261,12 @@ func TestFallbacks_HealthFallbackUsesHealthAndPerEndpointModelInfoWhenModelListi
 	})
 
 	requests := proxy.Requests()
-	if len(requests) != 5 {
+	if len(requests) != 6 {
 		t.Fatalf("requests = %v", requests)
 	}
-	fbExpectStrings(t, requests[:3], "/model/info", "/v1/models", "/health")
+	fbExpectStrings(t, requests[:4], "/model/info", "/v1/model/info", "/v1/models", "/health")
 	// The two detail fetches run on concurrent workers, so only their set is fixed.
-	fbExpectStrings(t, slices.Sorted(slices.Values(requests[3:])),
+	fbExpectStrings(t, slices.Sorted(slices.Values(requests[4:])),
 		"/model/info?litellm_model_id=uuid-1", "/model/info?litellm_model_id=uuid-2")
 	if result.Source != types.SourceHealth {
 		t.Errorf("source = %s", result.Source)
@@ -2142,7 +2285,7 @@ func TestFallbacks_HealthFallbackUsesHealthyEndpointModelNamesWhenEntriesInclude
 			`{"model":"openai/gpt-5.5","api_base":"https://openai.example.com"}`),
 	})
 
-	fbExpectStrings(t, proxy.Requests(), "/model/info", "/v1/models", "/health")
+	fbExpectStrings(t, proxy.Requests(), "/model/info", "/v1/model/info", "/v1/models", "/health")
 	if result.Source != types.SourceHealth {
 		t.Errorf("source = %s", result.Source)
 	}

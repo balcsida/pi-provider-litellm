@@ -58,9 +58,13 @@
 
 - Model discovery lives in `src/discover.ts`; pure deployment-group reduction lives in `src/model-groups.ts`.
 - Shared thinking-level definitions and map intersection live in `src/thinking-levels.ts`.
-- Prefer `/model/info` for rich metadata. Use `/v1/models` as the fallback only when `/model/info` returns 401, 403,
-  or 404, or succeeds with no entries (some virtual keys see an empty list); after a non-empty `/model/info`, also
-  query `/v1/models` only to expand wildcard routes.
+- Prefer `/model/info` for rich metadata. LiteLLM serves the same list at `/v1/model/info`, which `fetchModelInfoRows`
+  asks only when the first is not answered by LiteLLM or is refused, for a reverse proxy that forwards only `/v1/` (it
+  may answer the rest with a 404, a 503 or a web page). Keep that order: a key's `allowed_routes` can name `/model/info`
+  alone. Use `/v1/models` as the fallback only when neither path has the list (401, 403, 404, or a body that is not
+  LiteLLM's), or it has no entries (some virtual keys see an empty list), never for a server error, which would store
+  bare models over good ones; after a non-empty list, also query `/v1/models` only to expand wildcard routes. The Go
+  port mirrors it.
 - Drop a paused deployment (`model_info.blocked: true`, LiteLLM's own `is True` test, v1.87.0+) before grouping
   (`isPaused`): the router never serves it, `/v1/models` hides a route whose every deployment is paused, and
   `/model/info` still lists it. It is no evidence for chat, image or decision routes; the Go port mirrors it.

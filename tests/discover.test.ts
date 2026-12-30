@@ -7737,6 +7737,114 @@ describe("catalog provider candidates", () => {
   });
 });
 
+describe("discoverModels behind a reverse proxy that forwards only /v1/", () => {
+  const row = {
+    model_name: "gpt",
+    litellm_params: { model: "openai/gpt-4o", custom_llm_provider: "openai" },
+    model_info: { mode: "chat", max_input_tokens: 64_000 },
+  };
+  const status = (code: number) => () => new Response(null, { status: code });
+  const website = () =>
+    new Response("<!doctype html><title>Home</title>", { headers: { "content-type": "text/html" } });
+
+  // Exact paths: `/v1/model/info` also ends with `/model/info`, which the suffix mocks above cannot tell apart.
+  async function discover(routes: Record<string, () => Response>) {
+    const requests: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const { pathname } = new URL(String(input));
+      requests.push(pathname);
+      return (routes[pathname] ?? status(404))();
+    });
+    const outcome = await discoverModels("https://litellm.example.com/v1/", "sk-test", { modelsDev: false }).then(
+      (result) => ({ result, error: undefined }),
+      (error: Error) => ({ result: undefined, error }),
+    );
+    return { ...outcome, requests };
+  }
+
+  it.each<[string, () => Response]>([
+    ["a 404", status(404)],
+    ["a 403", status(403)],
+    ["a 401", status(401)],
+    ["a 503, as HAProxy does", status(503)],
+    ["its own web page", website],
+    ["an empty 200, as Caddy does", () => new Response("")],
+    ["JSON of its own", () => jsonResponse(200, { status: "ok" })],
+  ])("reads /v1/model/info when /model/info gets %s", async (_label, other) => {
+    const { result, requests } = await discover({
+      "/model/info": other,
+      "/v1/model/info": () => jsonResponse(200, { data: [row] }),
+    });
+
+    expect(requests.slice(0, 2)).toEqual(["/model/info", "/v1/model/info"]);
+    expect(result).toMatchObject({ source: "model_info", models: [{ id: "gpt", contextWindow: 64_000 }] });
+  });
+
+  // A key or a gateway limited to named routes may have only `/model/info`, so it stays the first and, once
+  // LiteLLM answers it, the only one.
+  it.each([
+    ["rows", [row], "model_info"],
+    ["an empty list", [], "models_list"],
+  ])("does not ask /v1/model/info once /model/info answers with %s", async (_label, data, source) => {
+    const { result, requests } = await discover({
+      "/model/info": () => jsonResponse(200, { data }),
+      "/v1/models": () => jsonResponse(200, { data: [{ id: "gpt" }] }),
+    });
+
+    expect(requests).not.toContain("/v1/model/info");
+    expect(result?.source).toBe(source);
+  });
+
+  it.each<[string, () => Response]>([
+    ["a web page", website],
+    ["a 503", status(503)],
+  ])("falls back to /v1/models when LiteLLM refuses the key and /model/info gets %s", async (_label, other) => {
+    const { result } = await discover({
+      "/model/info": other,
+      "/v1/model/info": status(403),
+      "/v1/models": () => jsonResponse(200, { data: [{ id: "gpt" }] }),
+    });
+
+    expect(result?.source).toBe("models_list");
+  });
+
+  it("reports the refused key, not the web page /health gets", async () => {
+    const { error } = await discover({
+      "/model/info": website,
+      "/v1/model/info": status(401),
+      "/v1/models": status(401),
+      "/health": website,
+    });
+
+    expect(error?.message).toBe("/v1/models returned 401");
+  });
+
+  // `/v1/models` carries no metadata, and Pi would store its bare models over good ones for a passing failure.
+  it.each([
+    ["/v1/model/info fails", 404, 503, "/v1/model/info returned 503"],
+    ["/model/info fails and nothing serves /v1/model/info", 503, 404, "/model/info returned 503"],
+    ["both fail", 500, 503, "/model/info returned 500"],
+  ])("reports the server error when %s", async (_label, first, second, message) => {
+    const { error, requests } = await discover({
+      "/model/info": status(first),
+      "/v1/model/info": status(second),
+      "/v1/models": () => jsonResponse(200, { data: [{ id: "gpt" }] }),
+    });
+
+    expect(error?.message).toBe(message);
+    expect(requests).toEqual(["/model/info", "/v1/model/info"]);
+  });
+
+  it("does not ask again when the proxy cannot be reached", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("fetch failed"));
+
+    await expect(discoverModels("https://litellm.example.com", "sk-test", { modelsDev: false })).rejects.toThrow(
+      "fetch failed",
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("discoverModels fallback to /v1/models", () => {
   it("keeps unqualified fallback ids bounded instead of scanning every provider catalog", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -8050,6 +8158,7 @@ describe("discoverModels fallback to /health", () => {
 
     expect(urls).toEqual([
       "https://litellm.example.com/model/info",
+      "https://litellm.example.com/v1/model/info",
       "https://litellm.example.com/v1/models",
       "https://litellm.example.com/health",
       "https://litellm.example.com/model/info?litellm_model_id=uuid-1",
@@ -8087,6 +8196,7 @@ describe("discoverModels fallback to /health", () => {
 
     expect(urls).toEqual([
       "https://litellm.example.com/model/info",
+      "https://litellm.example.com/v1/model/info",
       "https://litellm.example.com/v1/models",
       "https://litellm.example.com/health",
     ]);
