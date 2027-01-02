@@ -70,6 +70,10 @@ published by GitHub Actions from a signed tag with npm provenance.
 extension contacts, every file it reads or writes, the one process it can start, and how to verify a release; a test
 fails when the source gains a network call, disk write, listener, process start or dependency.
 
+Skills and MCP are off until `litellm.skills.enabled` / `litellm.mcp.enabled` is `true` (or `LITELLM_ENABLE_SKILLS=1` /
+`LITELLM_ENABLE_MCP=1`), as in the TypeScript extension; before 6.0.0 both were on. See
+[Optional LiteLLM features](https://github.com/balcsida/pi-provider-litellm#optional-litellm-features).
+
 ## Known PiG 0.9.5 issues
 
 ### Requires PiG 0.9.5 or later
