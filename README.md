@@ -21,10 +21,12 @@ Discovers models from self-hosted LiteLLM proxies and registers them under Pi pr
   <a href="https://github.com/nodejs"><img src="https://github.com/nodejs.png?size=96" width="48" height="48" alt="Node.js" title="Node.js"></a>
   <a href="https://www.labcorp.com"><img src="https://www.google.com/s2/favicons?domain=labcorp.com&amp;sz=128" width="48" height="48" alt="Labcorp" title="Labcorp"></a>
   <a href="https://www.corteva.com"><img src="https://www.google.com/s2/favicons?domain=corteva.com&amp;sz=128" width="48" height="48" alt="Corteva Agriscience" title="Corteva Agriscience"></a>
+  <a href="https://www.stanford.edu"><img src="https://www.google.com/s2/favicons?domain=stanford.edu&amp;sz=128" width="48" height="48" alt="Stanford University" title="Stanford University"></a>
   <a href="https://www.tsinghua.edu.cn/en/"><img src="https://upload.wikimedia.org/wikipedia/commons/e/ec/Tsinghua_University_Logo.svg" width="48" height="48" alt="Tsinghua University" title="Tsinghua University"></a>
   <a href="https://en.wikipedia.org/wiki/Sichuan_Agricultural_University"><img src="https://upload.wikimedia.org/wikipedia/en/9/9b/Logo_of_Sichuan_Agricultural_University.png" width="48" height="48" alt="Sichuan Agricultural University" title="Sichuan Agricultural University"></a>
   <a href="https://github.com/whatnot-inc"><img src="https://github.com/whatnot-inc.png?size=96" width="48" height="48" alt="Whatnot" title="Whatnot"></a>
   <a href="https://github.com/hopper"><img src="https://github.com/hopper.png?size=96" width="48" height="48" alt="Hopper" title="Hopper"></a>
+  <a href="https://github.com/runpod"><img src="https://github.com/runpod.png?size=96" width="48" height="48" alt="Runpod" title="Runpod"></a>
   <a href="https://github.com/drata"><img src="https://github.com/drata.png?size=96" width="48" height="48" alt="Drata" title="Drata"></a>
   <a href="https://github.com/deriv-com"><img src="https://github.com/deriv-com.png?size=96" width="48" height="48" alt="Deriv" title="Deriv"></a>
   <a href="https://www.arcadyan.com"><img src="https://www.arcadyan.com/static/images/favicons/favicon.a944267a3e30.ico" width="48" height="48" alt="Arcadyan" title="Arcadyan"></a>
@@ -61,10 +63,11 @@ Discovers models from self-hosted LiteLLM proxies and registers them under Pi pr
 </p>
 
 <p align="center"><sub>
-* "Trusted" means somebody starred or forked the repo, opened an issue or sent a PR. Yes, bug reports count as trust.<br>
+* "Trusted" means somebody starred or forked the repo, opened an issue, sent a PR or told people to install it. Yes, bug reports count as trust.<br>
 ** Could be managers, I didn't check.<br>
 *** Going by whatever their GitHub profile, commit emails or LinkedIn say, which everybody updates right after changing jobs.<br>
 None of these companies has endorsed this extension, paid for it, or most likely heard of it. There is no enterprise plan.<br>
+Except Runpod, which has heard of it: its docs use this extension to <a href="https://docs.runpod.io/instant-clusters/ray-litellm">connect Pi to a Ray Cluster</a>.<br>
 Want your logo here? Star the repo and wait for me to notice. Want it gone? <a href="https://github.com/balcsida/pi-provider-litellm/issues/new">Open an issue</a>, which, sadly, counts as trust.
 </sub></p>
 
