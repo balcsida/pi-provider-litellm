@@ -969,16 +969,21 @@ var featureEnv = map[string]string{
 	"budget": envEnableBudget,
 }
 
-// isFeatureEnabled reports whether the "skills", "mcp" or "budget" block is not disabled.
+// isFeatureEnabled reports whether a feature is on. Skills and MCP let the proxy add text to the
+// system prompt and tools to the session, so they stay off until "enabled" is true; the budget
+// footer only reads figures and stays on unless "enabled" is false.
 func isFeatureEnabled(settings *litellmSettings, feature string) bool {
 	if value := os.Getenv(featureEnv[feature]); strings.TrimSpace(value) != "" {
 		return parseBooleanSetting(value)
 	}
-	if settings == nil {
-		return true
+	var block map[string]any
+	if settings != nil {
+		block, _ = settings.Values[feature].(map[string]any)
 	}
-	block, ok := settings.Values[feature].(map[string]any)
-	return !ok || block["enabled"] != false
+	if feature != "budget" {
+		return block["enabled"] == true
+	}
+	return block["enabled"] != false
 }
 
 // intermediateProvider is IntermediateProvider; the boolean fields are nil until something sets them.

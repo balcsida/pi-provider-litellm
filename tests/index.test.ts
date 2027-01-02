@@ -481,6 +481,7 @@ describe("extension startup", () => {
   });
 
   it("does not cache the credential of a model refresh that predates login", async () => {
+    process.env.LITELLM_ENABLE_SKILLS = "1";
     process.env.LITELLM_MODELS_DEV = "0";
     let release!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => {
@@ -4139,7 +4140,7 @@ describe("models.json provider config", () => {
     const agentDir = await makeAgentDir();
     await writeFile(
       join(agentDir, "settings.json"),
-      JSON.stringify({ litellm: { skills: { enabled: false } } }),
+      JSON.stringify({ litellm: { skills: { enabled: true } } }),
       "utf8",
     );
     await writeModels(agentDir, {
@@ -4151,7 +4152,7 @@ describe("models.json provider config", () => {
     const pi = createPi();
     await extension(pi);
 
-    expect(pi.tools.map((tool) => tool.name)).not.toContain("litellm_skill_list");
+    expect(pi.tools.map((tool) => tool.name)).toContain("litellm_skill_list");
     expect(pi.providers[0]?.baseUrl).toBe("https://models.example.com/v1");
   });
 

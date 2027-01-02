@@ -448,7 +448,7 @@ func TestSkillsThroughTheHooks(t *testing.T) {
 
 	t.Run("clears cached Skills auth when the host reports revoked credentials", func(t *testing.T) {
 		server, seen := skillsServer(t, scriptedReply{200, `[]`})
-		hooks, state, host := wire(t, `{"litellm":{"budget":{"enabled":false}}}`)
+		hooks, state, host := wire(t, `{"litellm":{"skills":{"enabled":true},"budget":{"enabled":false}}}`)
 		host.setAuth(providerName, &types.LiteLLMRuntimeAuth{BaseURL: server.URL, APIKey: "active-key"})
 		data := map[string]any{"systemPrompt": fakePrompt("Base prompt")}
 		hooks.emit(t, sdk.EventBeforeAgentStart, host, data)

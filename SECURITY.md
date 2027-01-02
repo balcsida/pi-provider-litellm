@@ -43,8 +43,8 @@ or from the proxy's replies (see [Model host enforcement](README.md#model-host-e
 | The proxy | `POST /v1/images/generations`, `/v1/images/edits` | `src/images.ts` | An image request to an image route |
 | The proxy | `POST /v1/systemone` | `src/classifiers.ts` | A classification request to a decision route |
 | The proxy | `GET /key/info`, `/v2/user/info`, `/user/info`, `/team/info`, `/organization/list` | `src/budget.ts`, through `fetchJson` in `src/discover.ts` | Budget status (on by default): polls in a session with a UI, and `/litellm-budget` |
-| The proxy | `GET /claude-code/marketplace.json`, `/v1/skills`; `POST` and `DELETE` under `/claude-code/plugins`, `DELETE /v1/skills/<id>` | `src/skills.ts` | Skills (on by default): the list before each agent turn, the rest only when the model calls a `litellm_skill_*` tool |
-| The proxy | `POST /mcp` (one `initialize`) and `DELETE /mcp`; afterwards Pi's own MCP client talks to `/mcp` | `src/index.ts` | MCP (on by default): before each new registration |
+| The proxy | `GET /claude-code/marketplace.json`, `/v1/skills`; `POST` and `DELETE` under `/claude-code/plugins`, `DELETE /v1/skills/<id>` | `src/skills.ts` | Skills (off by default): the list before each agent turn, the rest only when the model calls a `litellm_skill_*` tool |
+| The proxy | `POST /mcp` (one `initialize`) and `DELETE /mcp`; afterwards Pi's own MCP client talks to `/mcp` | `src/index.ts` | MCP (off by default): before each new registration |
 | The proxy | `/.well-known/litellm-cli-auth` and the same-origin endpoints it names, `/sso/cli/start`, `/sso/cli/poll/<id>`, `/key/generate` | `src/index.ts` | `/login litellm`, and refreshing the token it issued |
 | Your OIDC IdP | `<issuer>/.well-known/openid-configuration` and the https endpoints it names | `src/index.ts` | Only with [Direct OIDC login](README.md#direct-oidc-login) configured or an issuer entered at `/login`, and to refresh that login's token. Proxy headers and the proxy key are never sent to it |
 | `oauth2.googleapis.com` | `POST /token` with the refresh token from your ADC file | `src/gcloud-token.ts` | Only with [Google ADC token auth](README.md#google-adc-token-auth) switched on |
@@ -88,7 +88,8 @@ refused (`executeApiKeyCommand` in `src/index.ts`). Without a helper configured,
 
 ### What the proxy can do to your session
 
-The proxy is trusted with more than model replies while these two features are on, and both are on by default:
+The proxy is trusted with more than model replies while these two features are on. Both are off until you set
+`enabled: true` for them (`litellm.skills`, `litellm.mcp`) or `LITELLM_ENABLE_SKILLS=1` / `LITELLM_ENABLE_MCP=1`:
 
 - Skills appends the names and descriptions of the proxy's skills to the system prompt before each turn, and
   gives the model tools that create and delete skills on the proxy.
@@ -97,27 +98,19 @@ The proxy is trusted with more than model replies while these two features are o
 
 ### Minimal profile
 
-To run only what a provider needs (login, model discovery and model requests):
+Without any setting the extension does what a provider needs (login, model discovery and model requests) plus the
+budget footer, which only reads spend and budget figures. To drop that too:
 
 ```bash
-LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_MCP=0 LITELLM_ENABLE_BUDGET=0 pi
+LITELLM_ENABLE_BUDGET=0 pi
 ```
 
-or, in `~/.pi/agent/settings.json`:
+or `"litellm": { "budget": { "enabled": false } }` in `~/.pi/agent/settings.json`.
 
-```json
-{
-  "litellm": {
-    "skills": { "enabled": false },
-    "mcp": { "enabled": false },
-    "budget": { "enabled": false }
-  }
-}
-```
-
-With that, and without a key helper, Google ADC, Direct OIDC or models.dev (each is opt-in), the extension contacts
-only the proxy, starts no process and writes no file. The proxy then supplies model names, limits, prices and replies,
-and nothing that reaches the system prompt or the tool list.
+Skills, MCP, a key helper, Google ADC, Direct OIDC and models.dev are each opt-in. Without them the extension contacts
+only the proxy, starts no process and writes no file, and the proxy supplies model names, limits, prices and replies,
+and nothing that reaches the system prompt or the tool list. Set `LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_MCP=0` where a
+settings file you do not control might turn them on: the variables override it.
 
 ### PiG port
 

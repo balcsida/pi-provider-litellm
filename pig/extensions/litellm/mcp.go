@@ -371,8 +371,18 @@ func (m *mcpSync) syncAll(registrar mcpRegistrar) {
 	}
 }
 
+const mcpBlockIgnored = `LiteLLM: the "mcp" settings are ignored because MCP is off. Set "mcp.enabled" to true to use the proxy's MCP ` +
+	"server, or to false to stop this notice."
+
 func setupMCP(e hookRegistrar, state *extensionState) {
 	if !isFeatureEnabled(state.settings, "mcp") {
+		// An "mcp" block written while MCP was on by default sets "exposure" and no "enabled".
+		if state.settings != nil && strings.TrimSpace(os.Getenv(envEnableMCP)) == "" {
+			block, ok := state.settings.Values["mcp"].(map[string]any)
+			if _, decided := block["enabled"]; ok && !decided {
+				state.notifyMcp(mcpBlockIgnored, "info")
+			}
+		}
 		return
 	}
 	raw, _ := os.ReadFile(filepath.Join(agentDir(), "settings.json"))

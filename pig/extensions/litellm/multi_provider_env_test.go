@@ -822,7 +822,8 @@ func TestPerProviderCredentialAndEndpointResolution(t *testing.T) {
 		// corpMcpFixture wires the hooks with an alias `corp` that has a stored credential, and starts the session.
 		corpMcpFixture := func(t *testing.T, corpSettings string) (*recordingHooks, *extensionState, *fakeHookHost, *ai.ModelsProvider) {
 			t.Helper()
-			hooks, state, host := wire(t, `{"litellm":{"providers":{"corp":`+corpSettings+`}}}`)
+			// MCP is opt-in as a whole; these cases are about the per-provider switch under it.
+			hooks, state, host := wireEnv(t, `{"litellm":{"providers":{"corp":`+corpSettings+`}}}`, map[string]string{envEnableMCP: "1"})
 			writeFileIn(t, agentDir(), "auth.json", `{"corp":{"type":"api_key","key":"sk-stored","env":{"LITELLM_BASE_URL":"https://corp.example.com"}}}`)
 			hooks.emit(t, sdk.EventSessionStart, host, nil)
 			provider, err := state.newProvider(mustFindDefinition(t, state.definitions, "corp"), nil)
@@ -891,7 +892,8 @@ func TestPerProviderMCPRegistrationToggle(t *testing.T) {
 	// startSession wires the hooks for the settings, applies env to the definitions, and starts the session.
 	startSession := func(t *testing.T, settings string, env map[string]string) (*recordingHooks, *extensionState, *fakeHookHost) {
 		t.Helper()
-		hooks, state, host := wire(t, settings)
+		// MCP is opt-in as a whole; these cases are about the per-provider switch under it.
+		hooks, state, host := wireEnv(t, settings, map[string]string{envEnableMCP: "1"})
 		for name, value := range env {
 			t.Setenv(name, value)
 		}

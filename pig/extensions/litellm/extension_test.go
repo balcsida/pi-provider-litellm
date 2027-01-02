@@ -871,7 +871,7 @@ func TestHookRegistration(t *testing.T) {
 	})
 
 	t.Run("registers the session, MCP and Skills handlers in the TypeScript order", func(t *testing.T) {
-		hooks, _, _ := wire(t, "")
+		hooks, _, _ := wire(t, `{"litellm":{"skills":{"enabled":true},"mcp":{"enabled":true}}}`)
 		got := counts(hooks)
 		if got[sdk.EventSessionStart] != 3 || got[sdk.EventSessionShutdown] != 2 || got[sdk.EventBeforeAgentStart] != 3 {
 			t.Fatalf("handler counts = %v", got)
@@ -943,7 +943,7 @@ func TestHookDataKeysAndScoping(t *testing.T) {
 
 	t.Run("before_agent_start reads data[systemPrompt] and returns the extended prompt", func(t *testing.T) {
 		server, _ := skillsServer(t, scriptedReply{200, `{"plugins":[{"name":"terraform","description":"Terraform conventions"}]}`})
-		hooks, state, host := wire(t, "")
+		hooks, state, host := wire(t, `{"litellm":{"skills":{"enabled":true}}}`)
 		host.setAuth(providerName, &types.LiteLLMRuntimeAuth{BaseURL: server.URL, APIKey: "sk-test", AllowInsecureHTTP: true})
 		resetSkillsCache()
 		var prompt string

@@ -196,15 +196,18 @@ func TestProviderDefinitions(t *testing.T) {
 
 func TestIsFeatureEnabled(t *testing.T) {
 	dir := hermeticAgentDir(t)
-	writeFileIn(t, dir, "settings.json", `{"litellm":{"skills":{"enabled":false},"mcp":{},"budget":true}}`)
+	writeFileIn(t, dir, "settings.json", `{"litellm":{"skills":{"enabled":true},"mcp":{"exposure":"direct"},"budget":true}}`)
 	settings := readGlobalLiteLLMSettings()
-	for feature, want := range map[string]bool{"skills": false, "mcp": true, "budget": true} {
+	for feature, want := range map[string]bool{"skills": true, "mcp": false, "budget": true} {
 		if got := isFeatureEnabled(settings, feature); got != want {
 			t.Errorf("%s: got %v, want %v", feature, got, want)
 		}
 	}
-	if !isFeatureEnabled(nil, "skills") {
-		t.Error("nil settings enable every feature")
+	// Skills and MCP are opt-in; only the budget footer is on without a block.
+	for feature, want := range map[string]bool{"skills": false, "mcp": false, "budget": true} {
+		if got := isFeatureEnabled(nil, feature); got != want {
+			t.Errorf("nil settings, %s: got %v, want %v", feature, got, want)
+		}
 	}
 
 	block := func(feature string, enabled bool) *litellmSettings {

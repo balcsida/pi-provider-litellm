@@ -282,7 +282,7 @@ func TestMcpWithdrawsThePreviousServerWhenTheHostRefusesItsReplacement(t *testin
 }
 
 func TestMcpFirstSyncRunsWhenTheSessionStartsNotWhileTheExtensionLoads(t *testing.T) {
-	hooks, _, host := wire(t, "")
+	hooks, _, host := wire(t, `{"litellm":{"mcp":{"enabled":true}}}`)
 	defaultEnv(t, "https://proxy.example.com")
 	// setupHooks registered through a registrar that has no RegisterMcpServer, so the factory cannot queue one;
 	// nothing reaches the host until an event delivers a context.
@@ -307,7 +307,7 @@ func TestMcpFirstSyncRunsWhenTheSessionStartsNotWhileTheExtensionLoads(t *testin
 func TestMcpAccessCheckStartsWhileTheExtensionLoadsAndSessionStartUsesItsAnswer(t *testing.T) {
 	// wire, with the proxy configured and answering before the extension loads.
 	dir := hermeticAgentDir(t)
-	writeFileIn(t, dir, "settings.json", `{"litellm":{}}`)
+	writeFileIn(t, dir, "settings.json", `{"litellm":{"mcp":{"enabled":true}}}`)
 	defaultEnv(t, "https://proxy.example.com")
 	sent := make(chan struct{}, 1)
 	checks := mcpProxy(t, func(r *http.Request) (*http.Response, error) {
@@ -337,7 +337,7 @@ func TestMcpAccessCheckStartsWhileTheExtensionLoadsAndSessionStartUsesItsAnswer(
 func TestMcpSessionShutdownCancelsAnUnusedAccessCheckStartedWhileLoadingAndWaitsForIt(t *testing.T) {
 	// wire, with the proxy configured before the extension loads.
 	dir := hermeticAgentDir(t)
-	writeFileIn(t, dir, "settings.json", `{"litellm":{}}`)
+	writeFileIn(t, dir, "settings.json", `{"litellm":{"mcp":{"enabled":true}}}`)
 	defaultEnv(t, "https://proxy.example.com")
 	first := make(chan struct{}, 1)
 	first <- struct{}{}
@@ -386,7 +386,7 @@ func TestMcpSessionShutdownCancelsAnUnusedAccessCheckStartedWhileLoadingAndWaits
 }
 
 func TestMcpReportsABogusExposureAndKeepsTheExtensionLoaded(t *testing.T) {
-	hooks, _, host := wire(t, `{"litellm":{"mcp":{"exposure":"bogus"}}}`)
+	hooks, _, host := wire(t, `{"litellm":{"mcp":{"enabled":true,"exposure":"bogus"}}}`)
 	defaultEnv(t, "https://proxy.example.com")
 	diagnostics := collectDiagnostics(t)
 	// The host validates the config like PiG does and answers with an error instead of failing a load.
@@ -406,6 +406,27 @@ func TestMcpReportsABogusExposureAndKeepsTheExtensionLoaded(t *testing.T) {
 	}
 	if host.registers != 1 || len(host.servers) != 0 || len(*diagnostics) != 0 {
 		t.Fatalf("registers %d, servers %s, diagnostics %q", host.registers, mcpJSON(t, host.fakeRegistrar), *diagnostics)
+	}
+}
+
+func TestMcpRegistersNothingUntilEnabledAndSaysWhyAnMcpBlockIsIgnored(t *testing.T) {
+	for settings, notices := range map[string]int{
+		`{"litellm":{}}`:                              0,
+		`{"litellm":{"mcp":{"enabled":false}}}`:       0,
+		`{"litellm":{"mcp":{"exposure":"deferred"}}}`: 1,
+		`{"litellm":{"mcp":{"enabled":"true"}}}`:      0,
+	} {
+		diagnostics := captureDiagnostics(t)
+		hooks, _, host := wire(t, settings)
+		defaultEnv(t, "https://proxy.example.com")
+		hooks.emit(t, sdk.EventSessionStart, host, nil)
+		hooks.emit(t, sdk.EventBeforeAgentStart, host, map[string]any{"systemPrompt": fakePrompt("")})
+		if host.registers != 0 || len(host.servers) != 0 {
+			t.Fatalf("%s: registers %d, servers %s", settings, host.registers, mcpJSON(t, host.fakeRegistrar))
+		}
+		if got := strings.Count(diagnostics(), mcpBlockIgnored); got != notices {
+			t.Fatalf("%s: notices = %d, want %d: %q", settings, got, notices, diagnostics())
+		}
 	}
 }
 
@@ -444,7 +465,7 @@ func TestMcpEnableVariableOverridesTheMCPBlockBothWays(t *testing.T) {
 }
 
 func TestMcpLoginStartDropsTheServerThroughTheSessionHost(t *testing.T) {
-	hooks, state, host := wire(t, "")
+	hooks, state, host := wire(t, `{"litellm":{"mcp":{"enabled":true}}}`)
 	defaultEnv(t, "https://proxy.example.com")
 	hooks.emit(t, sdk.EventSessionStart, host, nil)
 	if _, ok := host.servers["litellm"]; !ok {

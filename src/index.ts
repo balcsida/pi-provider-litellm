@@ -816,12 +816,18 @@ function normalizeProviderSettings(raw: unknown): RawProviderSettings | undefine
 
 // A feature's LITELLM_ENABLE_* variable overrides its settings block, read like every other boolean
 // here: 1 or true switch the feature on and any other value off, so a misspelt kill switch still
-// kills. An unset or blank value defers to the block.
+// kills. An unset or blank value defers to the block. Skills and MCP let the proxy add text to the
+// system prompt and tools to the session, so they stay off until `enabled` is true; the budget
+// footer only reads figures and stays on unless `enabled` is false.
 const ENV_FEATURES: Record<"skills" | "mcp" | "budget", string> = {
   skills: "LITELLM_ENABLE_SKILLS",
   mcp: "LITELLM_ENABLE_MCP",
   budget: "LITELLM_ENABLE_BUDGET",
 };
+
+const MCP_BLOCK_IGNORED =
+  'LiteLLM: the "mcp" settings are ignored because MCP is off. Set "mcp.enabled" to true to use the proxy\'s MCP ' +
+  "server, or to false to stop this notice.";
 
 export function isFeatureEnabled(
   settings: Record<string, unknown> | undefined,
@@ -830,6 +836,7 @@ export function isFeatureEnabled(
   const envValue = process.env[ENV_FEATURES[feature]];
   if (envValue?.trim()) return parseBooleanSetting(envValue);
   const raw = settings?.[feature];
+  if (feature !== "budget") return isPlainObject(raw) && raw.enabled === true;
   return !isPlainObject(raw) || raw.enabled !== false;
 }
 
@@ -2696,6 +2703,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
   // credential on every request, so token refreshes and key helpers apply without registering
   // again; only a new proxy root or new headers change the registration.
   const mcpSettings = isPlainObject(settings?.mcp) ? settings.mcp : undefined;
+  // An `mcp` block written while MCP was on by default sets `exposure` and no `enabled`.
+  if (!mcpEnabled && mcpSettings && mcpSettings.enabled === undefined && !process.env[ENV_FEATURES.mcp]?.trim()) {
+    notifyMcp(MCP_BLOCK_IGNORED, "info");
+  }
   // The last config attempted for each provider, and whether Pi accepted it. Headers can carry
   // credentials, so the config is remembered as a keyed digest.
   const mcpAttempts = new Map<string, { identity: string; registered: boolean }>();
