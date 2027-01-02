@@ -63,7 +63,7 @@ Discovers models from self-hosted LiteLLM proxies and registers them under Pi pr
 </p>
 
 <p align="center"><sub>
-* "Trusted" means somebody starred or forked the repo, opened an issue or sent a PR. Yes, bug reports count as trust.<br>
+* "Trusted" means somebody starred or forked the repo, opened an issue, sent a PR or told people to install it. Yes, bug reports count as trust.<br>
 ** Could be managers, I didn't check.<br>
 *** Going by whatever their GitHub profile, commit emails or LinkedIn say, which everybody updates right after changing jobs.<br>
 None of these companies has endorsed this extension, paid for it, or most likely heard of it. There is no enterprise plan.<br>
