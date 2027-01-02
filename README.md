@@ -96,6 +96,18 @@ The previously published 2.2.0 package was also importable as `pi-provider-litel
 
 </details>
 
+## Security
+
+The package has no runtime dependencies and no install scripts, ships its TypeScript source unbundled, and is published by GitHub Actions from a signed tag with npm provenance. [SECURITY.md](SECURITY.md#what-the-extension-touches) lists every host it contacts, every file it reads or writes, the one process it can start, and how to verify a release; a test keeps that list in step with the source.
+
+Skills, MCP and the budget footer are on by default, and the first two let the proxy add text to the system prompt and tools to the session. To run only login, model discovery and model requests:
+
+```bash
+LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_MCP=0 LITELLM_ENABLE_BUDGET=0 pi
+```
+
+See [Minimal profile](SECURITY.md#minimal-profile) for the `settings.json` form and what stays reachable.
+
 ## Configure
 
 ### Option A — interactive login
