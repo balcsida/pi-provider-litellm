@@ -20,17 +20,33 @@ const BUILTINS: Record<string, string[]> = {
   "node:path": ["gcloud-token", "index", "models-store", "omp", "public-catalog"],
   "node:timers/promises": ["index"],
 };
-const FETCH = [
-  "classifiers",
-  "discover",
-  "gcloud-token",
-  "images",
-  "index",
-  "proxy-version",
-  "public-catalog",
-  "skills",
-];
-const WRITES = ["public-catalog"];
+// Call sites per module. A new one fails here until SECURITY.md has been read against it; the URL
+// inside an existing call is not checked.
+const CALLS: Record<string, { pattern: RegExp; sites: Record<string, number> }> = {
+  // A direct call, `(options?.fetch ?? fetch)(...)`, or `globalThis.fetch` as a default.
+  "network request": {
+    pattern: /\bfetch\)?\(|globalThis\.fetch/g,
+    sites: {
+      classifiers: 1,
+      discover: 1,
+      "gcloud-token": 1,
+      images: 1,
+      index: 9,
+      "proxy-version": 1,
+      "public-catalog": 1,
+      skills: 5,
+    },
+  },
+  "disk write": {
+    pattern: /\b(?:writeFile|appendFile|rename|rm|unlink|mkdir|createWriteStream)(?:Sync)?\(/g,
+    sites: { "public-catalog": 3 },
+  },
+  "process start": {
+    pattern: /(?<![.\w])(?:execFile|exec|spawn|fork)(?:Sync)?\(/g,
+    sites: { index: 1 },
+  },
+  listener: { pattern: /\bcreateServer\(/g, sites: { index: 1 } },
+};
 
 describe("SECURITY.md audit map", () => {
   const sources = new Map<string, string>();
@@ -45,9 +61,6 @@ describe("SECURITY.md audit map", () => {
     security = await readFile(join(repoRoot, "SECURITY.md"), "utf8");
   });
 
-  const modulesMatching = (pattern: RegExp) =>
-    [...sources].filter(([, source]) => pattern.test(source)).map(([name]) => name);
-
   it("pins every Node built-in the source imports", () => {
     const actual: Record<string, string[]> = {};
     for (const [name, source] of sources) {
@@ -58,23 +71,18 @@ describe("SECURITY.md audit map", () => {
     expect(Object.fromEntries(Object.entries(actual).sort())).toEqual(BUILTINS);
   });
 
-  it("pins the modules that make a network request", () => {
-    // A direct call, `(options?.fetch ?? fetch)(...)`, or `globalThis.fetch` as a default.
-    expect(modulesMatching(/\bfetch\)?\(|globalThis\.fetch/)).toEqual(FETCH);
-  });
-
-  it("pins the modules that write to disk", () => {
-    expect(modulesMatching(/\b(?:writeFile|appendFile|rename|rm|unlink|mkdir|createWriteStream)(?:Sync)?\(/)).toEqual(
-      WRITES,
-    );
+  it.for(Object.entries(CALLS))("pins every %s call site", ([, { pattern, sites }]) => {
+    const actual: Record<string, number> = {};
+    for (const [name, source] of sources) {
+      const count = source.match(pattern)?.length ?? 0;
+      if (count > 0) actual[name] = count;
+    }
+    expect(actual).toEqual(sites);
   });
 
   it("names each of those modules in SECURITY.md", () => {
     const sensitive = new Set([
-      ...FETCH,
-      ...WRITES,
-      ...BUILTINS["node:child_process"]!,
-      ...BUILTINS["node:http"]!,
+      ...Object.values(CALLS).flatMap(({ sites }) => Object.keys(sites)),
       ...BUILTINS["node:fs"]!,
       ...BUILTINS["node:fs/promises"]!,
     ]);

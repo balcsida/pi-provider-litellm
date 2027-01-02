@@ -21,9 +21,9 @@ or mitigation is available.
 ## What the extension touches
 
 This is the map a security review needs: every host the extension contacts, every file it reads or writes, what it
-listens on and the one process it can start. `tests/audit-map.test.ts` fails when a source file gains a network call,
-a file write, a listener, a subprocess or a Node built-in that is not listed here, so the map cannot fall behind the
-code.
+listens on and the one process it can start. `tests/audit-map.test.ts` pins, for each source file, how many network
+calls, disk writes, listeners and process starts it contains and which Node built-ins it imports, so a new one fails
+the build until this section has been read against it. It does not check the URL inside an existing call.
 
 The package has no runtime dependencies and no install scripts, and ships its TypeScript source unbundled (`src/`,
 `README.md`, `LICENSE`). The source imports only Node built-ins and the packages Pi provides to extensions
