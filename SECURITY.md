@@ -119,13 +119,42 @@ With that, and without a key helper, Google ADC, Direct OIDC or models.dev (each
 only the proxy, starts no process and writes no file. The proxy then supplies model names, limits, prices and replies,
 and nothing that reaches the system prompt or the tool list.
 
+### PiG port
+
+The Go port in `pig/` (`pig-provider-litellm`) does the same things with the same settings, read from PiG's agent
+directory (`~/.pig/agent`, or `PIG_CODING_AGENT_DIR`). Everything above applies to it, with these differences:
+
+- It publishes no image or classifier models, so it never calls `/v1/images/*` or `/v1/systemone`.
+- After each discovery it writes `litellm-model-policies.json` in the agent directory: per model, the request policy
+  and backend family discovery derived, which PiG's model store cannot hold. It contains no credential.
+- PiG builds it from source, so it has Go dependencies. The source imports only the Go standard library and two PiG
+  packages, `github.com/Pi-in-Go/PiG/ai` and `github.com/Pi-in-Go/PiG/extensions/sdk`; the other entries in `go.mod`
+  are PiG's own dependencies, pinned by `go.sum`. The npm package holds `extensions/`, `README.md` and `LICENSE`.
+
+`pig/extensions/litellm/audit_map_test.go` pins those imports and, per source file, every call that sends a request,
+listens, starts a process or writes to disk, the way `tests/audit-map.test.ts` does.
+
+| What | Source | Covers |
+|---|---|---|
+| Requests to the proxy | `pig/extensions/litellm/internal/discover/fetch.go` | Discovery, the version probe and the budget endpoints |
+| Requests to the proxy | PiG's built-in clients, through `pig/extensions/litellm/internal/bridge` | Each model request |
+| Requests to the proxy | `pig/extensions/litellm/skills.go` | Skills |
+| Requests to the proxy | `pig/extensions/litellm/mcp.go` | The MCP `initialize` check and the `DELETE` that ends its session |
+| Requests to the proxy or your OIDC IdP | `pig/extensions/litellm/oauth.go` | `/login litellm` and token refresh |
+| Requests to `oauth2.googleapis.com` | `pig/extensions/litellm/gcloud.go` | Google ADC token auth |
+| Requests to `models.dev`, and the write of `litellm-models-dev.json` | `pig/extensions/litellm/internal/catalog/catalog.go` | Only with `LITELLM_MODELS_DEV=1` |
+| Listener on `127.0.0.1` | `pig/extensions/litellm/oauth.go` | The browser redirect of a login |
+| Process start | `pig/extensions/litellm/settings.go` (`executeAPIKeyCommand`) | The API key helper, without a shell, 10 second timeout |
+| Write of `litellm-model-policies.json` | `pig/extensions/litellm/policies.go` | After each discovery |
+
 ### Verifying a release
 
-Releases are published by GitHub Actions from a signed tag, with npm provenance:
+Both packages are published by GitHub Actions from the same signed tag, with npm provenance:
 
 ```bash
 # The provenance attestation npm holds for a version
 npm view pi-provider-litellm@<version> dist.attestations --json
+npm view pig-provider-litellm@<version> dist.attestations --json
 
 # The tag signature, against the signers in this repository
 git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/release-allowed-signers verify-tag v<version>
