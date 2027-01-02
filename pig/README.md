@@ -62,6 +62,14 @@ limits of every route backed by that model, ahead of the proxy's figure and the 
 catalog; both behave as in the root README. `<providerId>` is the Pi provider whose catalog entry identifies the
 backend (`openai-codex` for a `chatgpt/` deployment), not the LiteLLM provider label.
 
+## Security
+
+The source imports only the Go standard library and PiG's `ai` and `extensions/sdk` packages, and the package is
+published by GitHub Actions from a signed tag with npm provenance.
+[SECURITY.md](https://github.com/balcsida/pi-provider-litellm/blob/main/SECURITY.md#pig-port) lists every host the
+extension contacts, every file it reads or writes, the one process it can start, and how to verify a release; a test
+fails when the source gains a network call, disk write, listener, process start or dependency.
+
 ## Known PiG 0.9.5 issues
 
 ### Requires PiG 0.9.5 or later
