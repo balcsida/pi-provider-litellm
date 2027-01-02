@@ -22,6 +22,7 @@ async function startHook() {
   const agentDir = await mkdtemp(join(tmpdir(), "pi-provider-litellm-skills-"));
   process.env.LITELLM_BASE_URL = "https://proxy.example.com";
   process.env.LITELLM_API_KEY = "sk-test";
+  process.env.LITELLM_ENABLE_SKILLS = "1";
   const pi = createPi();
   await (await loadExtension(agentDir))(pi);
   return pi.handlers.get("before_agent_start")?.[0];

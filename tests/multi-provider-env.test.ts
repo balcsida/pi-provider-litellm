@@ -704,6 +704,8 @@ describe("Per-provider credential and endpoint resolution", () => {
         delete process.env[key];
       }
     }
+    // MCP is opt-in as a whole; these cases are about the per-provider switch under it.
+    process.env.LITELLM_ENABLE_MCP = "1";
   });
 
   afterEach(() => {
@@ -1210,6 +1212,8 @@ describe("Per-provider MCP registration toggle", () => {
         delete process.env[key];
       }
     }
+    // MCP is opt-in as a whole; these cases are about the per-provider switch under it.
+    process.env.LITELLM_ENABLE_MCP = "1";
   });
 
   afterEach(() => {

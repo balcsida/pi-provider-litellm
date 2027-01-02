@@ -115,11 +115,11 @@ func TestModelsJSONProviderConfig(t *testing.T) {
 
 	t.Run("keeps skills/mcp/budget flags in settings.json when models.json supplies providers", func(t *testing.T) {
 		dir := hermeticAgentDir(t)
-		writeFileIn(t, dir, "settings.json", `{"litellm":{"skills":{"enabled":false}}}`)
+		writeFileIn(t, dir, "settings.json", `{"litellm":{"skills":{"enabled":true}}}`)
 		writeModels(t, dir, object{"providers": object{"litellm": object{"baseUrl": "https://models.example.com", "apiKey": "sk-models"}}})
 		settings := readGlobalLiteLLMSettings()
-		if isFeatureEnabled(settings, "skills") {
-			t.Fatal("skills should stay disabled by settings.json")
+		if !isFeatureEnabled(settings, "skills") {
+			t.Fatal("skills should stay enabled by settings.json")
 		}
 		wantRoot(t, getProviderDefinitions(settings)[0], "https://models.example.com")
 	})
@@ -128,12 +128,12 @@ func TestModelsJSONProviderConfig(t *testing.T) {
 		dir := hermeticAgentDir(t)
 		writeModels(t, dir, object{
 			"providers": object{"litellm": object{"baseUrl": "https://models.example.com"}},
-			"litellm":   object{"skills": object{"enabled": false}, "mcp": object{"enabled": false}, "budget": object{"enabled": false}},
+			"litellm":   object{"skills": object{"enabled": true}, "mcp": object{"enabled": true}, "budget": object{"enabled": false}},
 		})
 		settings := readGlobalLiteLLMSettings()
-		for _, feature := range []string{"skills", "mcp", "budget"} {
-			if !isFeatureEnabled(settings, feature) {
-				t.Fatalf("%s switched off by models.json", feature)
+		for feature, want := range map[string]bool{"skills": false, "mcp": false, "budget": true} {
+			if isFeatureEnabled(settings, feature) != want {
+				t.Fatalf("%s switched by models.json", feature)
 			}
 		}
 	})

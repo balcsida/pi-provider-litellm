@@ -227,6 +227,7 @@ describe("gcloud ADC provider auth", () => {
 
 describe("feature parity", () => {
   it("uses fresh Pi auth when a registered Skills tool executes", async () => {
+    process.env.LITELLM_ENABLE_SKILLS = "1";
     const agentDir = await mkdtemp(join(tmpdir(), "pi-provider-litellm-"));
     process.env.LITELLM_BASE_URL = "https://cached.example.com";
     process.env.LITELLM_API_KEY = "cached-token";
@@ -267,6 +268,7 @@ describe("feature parity", () => {
   });
 
   it("injects enabled LiteLLM skills into the system prompt", async () => {
+    process.env.LITELLM_ENABLE_SKILLS = "1";
     const agentDir = await mkdtemp(join(tmpdir(), "pi-provider-litellm-"));
     process.env.LITELLM_BASE_URL = "https://proxy.example.com";
     process.env.LITELLM_API_KEY = "sk-test";
@@ -308,6 +310,7 @@ describe("feature parity", () => {
   });
 
   it("clears cached Skills auth when Pi reports revoked credentials", async () => {
+    process.env.LITELLM_ENABLE_SKILLS = "1";
     const agentDir = await mkdtemp(join(tmpdir(), "pi-provider-litellm-"));
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResponse(200, []));
     const extension = await loadExtension(agentDir);
@@ -417,6 +420,14 @@ describe("feature parity", () => {
     await extension(pi);
 
     expect(pi.tools.map((tool) => tool.name)).toContain("litellm_skill_list");
+  });
+
+  it("keeps Skills and MCP off, and the budget footer on, until the settings say otherwise", () => {
+    for (const settings of [undefined, {}, { skills: {}, mcp: { exposure: "direct" }, budget: { display: "all" } }]) {
+      expect(isFeatureEnabled(settings, "skills")).toBe(false);
+      expect(isFeatureEnabled(settings, "mcp")).toBe(false);
+      expect(isFeatureEnabled(settings, "budget")).toBe(true);
+    }
   });
 
   describe("LITELLM_ENABLE_* feature overrides", () => {

@@ -39,7 +39,8 @@ function noServersGranted(): Response {
 
 async function makeAgentDir(litellm: Record<string, unknown> = {}): Promise<string> {
   const agentDir = await mkdtemp(join(tmpdir(), "pi-litellm-mcp-"));
-  const settings = { skills: { enabled: false }, ...litellm };
+  // MCP is opt-in; a case that passes its own `mcp.enabled` keeps it.
+  const settings = { ...litellm, mcp: { enabled: true, ...(litellm.mcp as object) } };
   await writeFile(join(agentDir, "settings.json"), JSON.stringify({ litellm: settings }), "utf8");
   return agentDir;
 }
@@ -116,6 +117,38 @@ describe("LiteLLM MCP server registration", () => {
 
     expect(pi.mcpServers.size).toBe(0);
     expect(pi.tools.map((tool) => tool.name)).toContain("litellm_skill_list");
+  });
+
+  it("registers nothing until mcp.enabled is true", async () => {
+    mockProxy();
+    process.env.LITELLM_BASE_URL = "https://proxy.example.com";
+    process.env.LITELLM_API_KEY = "sk-default";
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    // Only a block that configures MCP without deciding `enabled` is worth a notice.
+    const cases: Array<[Record<string, unknown>, number]> = [
+      [{}, 0],
+      [{ mcp: { enabled: false } }, 0],
+      [{ mcp: { exposure: "deferred" } }, 1],
+      [{ mcp: { enabled: "true" } }, 0],
+    ];
+    for (const [litellm, notices] of cases) {
+      stderr.mockClear();
+      const agentDir = await makeAgentDir();
+      await writeFile(join(agentDir, "settings.json"), JSON.stringify({ litellm }), "utf8");
+      const pi = await load(agentDir);
+      await startTurn(pi);
+      expect(pi.mcpServers.size).toBe(0);
+      expect(stderrText(stderr).match(/the "mcp" settings are ignored because MCP is off/g) ?? []).toHaveLength(
+        notices,
+      );
+    }
+
+    process.env.LITELLM_ENABLE_MCP = "0";
+    stderr.mockClear();
+    const agentDir = await makeAgentDir();
+    await writeFile(join(agentDir, "settings.json"), JSON.stringify({ litellm: { mcp: { exposure: "deferred" } } }));
+    await load(agentDir);
+    expect(stderrText(stderr)).not.toContain("settings are ignored");
   });
 
   it("lets LITELLM_ENABLE_MCP override the mcp block, both ways", async () => {

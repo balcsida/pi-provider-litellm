@@ -100,13 +100,7 @@ The previously published 2.2.0 package was also importable as `pi-provider-litel
 
 The package has no runtime dependencies and no install scripts, ships its TypeScript source unbundled, and is published by GitHub Actions from a signed tag with npm provenance. [SECURITY.md](SECURITY.md#what-the-extension-touches) lists every host it contacts, every file it reads or writes, the one process it can start, and how to verify a release; a test fails when the source gains a network call, disk write, listener or process start.
 
-Skills, MCP and the budget footer are on by default, and the first two let the proxy add text to the system prompt and tools to the session. To run only login, model discovery and model requests:
-
-```bash
-LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_MCP=0 LITELLM_ENABLE_BUDGET=0 pi
-```
-
-See [Minimal profile](SECURITY.md#minimal-profile) for the `settings.json` form and what stays reachable.
+Skills and MCP are off until you [turn them on](#optional-litellm-features), because they let the proxy add text to the system prompt and tools to the session. Out of the box the extension does login, model discovery, model requests and the budget footer; see [Minimal profile](SECURITY.md#minimal-profile) for what that reaches.
 
 ## Configure
 
@@ -351,13 +345,13 @@ Provider fields:
 
 ### Optional LiteLLM features
 
-LiteLLM Skills, MCP integration, and the budget footer are enabled by default. Disable any of them, choose how MCP tools reach the model, or choose how budgets are shown, globally in `~/.pi/agent/settings.json`:
+LiteLLM Skills and MCP integration are off by default and need `"enabled": true`; before 6.0.0 both were on. The budget footer is on by default. Turn them on or off, choose how MCP tools reach the model, or choose how budgets are shown, globally in `~/.pi/agent/settings.json`:
 
 ```json
 {
   "litellm": {
     "skills": {
-      "enabled": false
+      "enabled": true
     },
     "mcp": {
       "enabled": true,
@@ -375,13 +369,13 @@ LiteLLM Skills, MCP integration, and the budget footer are enabled by default. D
 }
 ```
 
-Setting `skills.enabled` to `false` disables the Skills Gateway management tools, skill fetching, and system-prompt injection. Setting `mcp.enabled` to `false` stops the extension from registering the proxy's MCP server. Setting `budget.enabled` to `false` registers no budget footer, polls, or `/litellm-budget` command; `budget.display` is described under [Budget status](#budget-status). Restart Pi after changing these settings.
+Setting `skills.enabled` to `true` adds the Skills Gateway management tools, skill fetching, and system-prompt injection. Setting `mcp.enabled` to `true` makes the extension register the proxy's MCP server; an `mcp` block without it, such as one that only sets `exposure`, registers nothing and says so at startup. Setting `budget.enabled` to `false` registers no budget footer, polls, or `/litellm-budget` command; `budget.display` is described under [Budget status](#budget-status). Restart Pi after changing these settings.
 
-MCP can also be enabled or disabled per provider, though a provider setting cannot turn it on while MCP is off as a whole (`mcp.enabled` is `false`, or `LITELLM_ENABLE_MCP` switches it off):
+MCP can also be enabled or disabled per provider, though a provider setting cannot turn it on while MCP is off as a whole (`mcp.enabled` is not `true`, or `LITELLM_ENABLE_MCP` switches it off):
 - In `~/.pi/agent/settings.json`: set `providers.<name>.mcp.enabled` (or `providers.<name>.enableMcp`) to `false` (or `true`).
 - In environment variables: set `LITELLM_PROVIDER_<NAME>_ENABLE_MCP` or `LITELLM_PROVIDER_<NAME>_MCP_ENABLED` to `"0"` or `"false"` to disable MCP for a specific provider.
 
-The three features also read global environment variables that override the `settings.json` block: `LITELLM_ENABLE_SKILLS`, `LITELLM_ENABLE_MCP`, and `LITELLM_ENABLE_BUDGET`. A set value replaces the block's `enabled`, read like every other boolean here: `1` or `true` (in any case) turns the feature on, and anything else, including `0` and `false`, turns it off. An unset, empty or blank value defers to the block. A provider with MCP disabled stays without it under `LITELLM_ENABLE_MCP=1`. They let one settings file serve hosts whose features differ, and a container or CI job can run with model sync only: `LITELLM_ENABLE_MCP=0 LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_BUDGET=0 pi`.
+The three features also read global environment variables that override the `settings.json` block: `LITELLM_ENABLE_SKILLS`, `LITELLM_ENABLE_MCP`, and `LITELLM_ENABLE_BUDGET`. A set value replaces the block's `enabled`, read like every other boolean here: `1` or `true` (in any case) turns the feature on, and anything else, including `0` and `false`, turns it off. An unset, empty or blank value defers to the block. A provider with MCP disabled stays without it under `LITELLM_ENABLE_MCP=1`. They let one settings file serve hosts whose features differ, and a container or CI job can run with model sync only: `LITELLM_ENABLE_MCP=0 LITELLM_ENABLE_SKILLS=0 LITELLM_ENABLE_BUDGET=0 pi`. To keep what releases before 6.0.0 did without editing settings: `LITELLM_ENABLE_MCP=1 LITELLM_ENABLE_SKILLS=1 pi`.
 
 Restart Pi after changing these settings.
 
@@ -567,8 +561,8 @@ that mixes TypeSafe with another adapter stays text-only, because no one form su
 | `LITELLM_API_KEY_HELPER` | unset | Command that prints a fresh LiteLLM bearer token. Takes precedence over `LITELLM_API_KEY`. The extension runs it while resolving request auth, and Pi's per-request auth path is uncached, so rotating/short-lived tokens stay fresh. |
 | `LITELLM_DISPLAY_NAME` | `LiteLLM` | Custom display name for the default `litellm` provider in the Pi UI. |
 | `LITELLM_ENABLE_BUDGET` | unset (feature on) | When set, overrides `litellm.budget.enabled` from `settings.json`: `1` or `true` keeps the budget footer, polls and `/litellm-budget`, anything else, including `0` and `false`, removes them; unset, empty or blank defers to the block. See [Optional LiteLLM features](#optional-litellm-features). |
-| `LITELLM_ENABLE_MCP` | unset (feature on) | When set, overrides `litellm.mcp.enabled` from `settings.json`: `1` or `true` registers the proxy's MCP server, anything else, including `0` and `false`, registers none; unset, empty or blank defers to the block. See [Optional LiteLLM features](#optional-litellm-features). |
-| `LITELLM_ENABLE_SKILLS` | unset (feature on) | When set, overrides `litellm.skills.enabled` from `settings.json`: `1` or `true` keeps the Skills tools and prompt injection, anything else, including `0` and `false`, removes them; unset, empty or blank defers to the block. See [Optional LiteLLM features](#optional-litellm-features). |
+| `LITELLM_ENABLE_MCP` | unset (feature off) | When set, overrides `litellm.mcp.enabled` from `settings.json`: `1` or `true` registers the proxy's MCP server, anything else, including `0` and `false`, registers none; unset, empty or blank defers to the block. See [Optional LiteLLM features](#optional-litellm-features). |
+| `LITELLM_ENABLE_SKILLS` | unset (feature off) | When set, overrides `litellm.skills.enabled` from `settings.json`: `1` or `true` keeps the Skills tools and prompt injection, anything else, including `0` and `false`, removes them; unset, empty or blank defers to the block. See [Optional LiteLLM features](#optional-litellm-features). |
 | `LITELLM_HEADERS` | unset | JSON object of extra headers sent to LiteLLM provider, discovery, MCP, and Skills Gateway requests. Provider aliases can use it with `"headers": "$LITELLM_HEADERS"`. |
 | `LITELLM_PROVIDERS` | unset | Canonical comma- or whitespace-separated list of provider IDs to register. |
 | `LITELLM_PROVIDERS_JSON` | unset | JSON string of provider configuration objects matching the `litellm.providers` settings schema. |
@@ -605,7 +599,9 @@ Only `authorized_user` ADC files are supported. Service account JSON files are r
 
 ## LiteLLM MCP tools
 
-LiteLLM serves the MCP servers it gateways over streamable HTTP at `/mcp`. For each configured provider, the extension registers that endpoint as a Pi MCP server named after the provider (`litellm`, or the alias name), and Pi's built-in MCP client connects to it, lists its tools, and calls them. Tools are named `mcp__<provider>__<tool>` and appear in `/mcp`, where the server's connection state and errors are shown.
+MCP is off until `litellm.mcp.enabled` is `true` or `LITELLM_ENABLE_MCP=1` (see [Optional LiteLLM features](#optional-litellm-features)).
+
+LiteLLM serves the MCP servers it gateways over streamable HTTP at `/mcp`. For each configured provider, the extension then registers that endpoint as a Pi MCP server named after the provider (`litellm`, or the alias name), and Pi's built-in MCP client connects to it, lists its tools, and calls them. Tools are named `mcp__<provider>__<tool>` and appear in `/mcp`, where the server's connection state and errors are shown.
 
 The registration does not copy the provider's API key or token. It uses Pi's `auth: { provider }` setting, so Pi sends the provider's current credential as `Authorization: Bearer` on every request, and token refreshes, Google ADC, and key helpers apply without registering again. Custom headers (`LITELLM_HEADERS`, or an alias's `headers`) are registered as configured, after `$` and a leading `!` are escaped so Pi does not expand them a second time. Pi sends provider credentials only over https or to a loopback host, so a proxy reached over plain http elsewhere (`allowInsecureHttp`) gets no MCP server, and the refusal is reported once.
 
@@ -623,7 +619,9 @@ Tools are only as trustworthy as the MCP servers behind your proxy: their descri
 
 ## LiteLLM Skill Hub
 
-If your LiteLLM proxy exposes `/claude-code/marketplace.json`, enabled skills are fetched before each agent turn and appended to the system prompt as a `litellm_skills` section. The extension falls back to the legacy `/v1/skills` Skills Gateway path when Skill Hub is unavailable. It also registers Pi tools for basic skill management:
+Skills are off until `litellm.skills.enabled` is `true` or `LITELLM_ENABLE_SKILLS=1` (see [Optional LiteLLM features](#optional-litellm-features)).
+
+With Skills on, if your LiteLLM proxy exposes `/claude-code/marketplace.json`, enabled skills are fetched before each agent turn and appended to the system prompt as a `litellm_skills` section. The extension falls back to the legacy `/v1/skills` Skills Gateway path when Skill Hub is unavailable. It also registers Pi tools for basic skill management:
 
 - `litellm_skill_list`
 - `litellm_skill_create`
@@ -731,7 +729,7 @@ LiteLLM serves the rest outside `/v1/`, whatever the base URL ends with: MCP too
 them; the login needs several, so forwarding the whole proxy is simplest. [Direct OIDC login](#direct-oidc-login)
 contacts only your identity provider and works either way.
 
-Without `/mcp`, Pi warns about the unreachable MCP server at every start; set `LITELLM_ENABLE_MCP=0` to stop it.
+With MCP turned on and no `/mcp`, Pi warns about the unreachable MCP server at every start.
 
 ### Model host enforcement
 
